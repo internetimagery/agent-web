@@ -74,11 +74,14 @@ if (window.parent === window) {
       return r.text();
     })
     .then((src) => {
+      const hostRe = /const HOST = "[^"]*";/;
+      if (!hostRe.test(src)) throw new Error("could not find HOST constant in bookmarklet.js");
+      // Note: on localhost the rewrite is a no-op (origin === default HOST);
+      // that is fine — test for the match, not for a changed string.
       const patched = src.replace(
-        /const HOST = "[^"]*";/,
+        hostRe,
         `const HOST = ${JSON.stringify(location.origin)};`,
       );
-      if (patched === src) throw new Error("could not find HOST constant in bookmarklet.js");
       const code = "javascript:" + patched;
       document.getElementById("bm").href = code;
       document.getElementById("copybm").addEventListener("click", async (e) => {
