@@ -1,0 +1,17 @@
+{
+  "name": "agent-web-wasm",
+  "type": "module",
+  "description": "Minimal, opinionated in-browser agent runtime (oi-kit on wasm), driven from a bookmarklet iframe",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "files": [
+    "agent_web_wasm_bg.wasm",
+    "agent_web_wasm.js",
+    "agent_web_wasm.d.ts"
+  ],
+  "main": "agent_web_wasm.js",
+  "types": "agent_web_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

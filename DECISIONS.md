@@ -241,3 +241,20 @@ them.
 `make build-native` keeps the host-toolchain path (needs clang, D-016).
 bootstrap.sh now checks for docker (required) and treats clang/llvm-ar
 as optional notes.
+
+## D-018 — chrono `now` feature enabled explicitly on wasm32 (accepted)
+
+oi-kit-provider-types 0.1.0-alpha.16 calls `chrono::Utc::now()` but does
+not declare chrono's `now` feature. On host builds the feature arrives
+transitively (oi-kit-agent -> rmcp/auth -> oauth2 -> chrono/clock, none
+of which are wasm-only-gated in the wrong direction); on wasm32 that path
+is absent and the crate fails to compile with 24× E0599.
+
+Fix: add `chrono = { version = "0.4", default-features = false, features
+= ["now"] }` under `[target.'cfg(target_arch = "wasm32")'.dependencies]`
+in crates/agent-web-wasm/Cargo.toml. This is the minimal standard fix
+for a feature-unification gap; the alternative is patching/forking the
+dependency. If a future oi-kit release fixes this upstream, drop the dep.
+
+Also: wasm-pack writes `static/pkg/.gitignore` containing `*`; we delete
+it after each build because D-014 commits the artifacts.

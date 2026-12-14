@@ -159,9 +159,12 @@ impl Bridge {
         // targetOrigin "*": the payload is tool args the page already owns,
         // and the page bridge checks OUR origin before answering. Tightening
         // this needs the deployment origin at runtime (P5).
-        window
+        let parent = window
             .parent()
-            .post_message_with_str(&message.to_string(), "*")
+            .map_err(|e| format!("no parent window: {e:?}"))?
+            .ok_or_else(|| "no parent window".to_string())?;
+        parent
+            .post_message(&wasm_bindgen::JsValue::from_str(&message.to_string()), "*")
             .map_err(|e| format!("postMessage failed: {e:?}"))?;
         rx.await.map_err(|_| "bridge lost the call".to_string())?
     }
@@ -199,7 +202,7 @@ pub fn install_listener(bridge: Arc<Bridge>) {
             let _ = tx.send(result);
         }
     }) as Box<dyn FnMut(web_sys::MessageEvent)>);
-    let callback: Function = closure.as_ref().unchecked_ref();
+    let callback: &Function = closure.as_js_value().unchecked_ref();
     let _ = window.add_event_listener_with_callback("message", callback);
     closure.forget(); // lives for the page's lifetime; one listener per iframe
 }
