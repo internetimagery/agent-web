@@ -24,9 +24,27 @@
   input[type=text] { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(128,128,128,.4); background: transparent; color: inherit; }
   button { padding: 8px 14px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; cursor: pointer; }
   button.secondary { background: rgba(128,128,128,.25); color: inherit; }
+  #install { padding: 10px 12px; border-bottom: 1px solid rgba(128,128,128,.3); font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
+  #install .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #bm { display: inline-block; padding: 6px 14px; border-radius: 8px; background: #2563eb; color: #fff; text-decoration: none; font-weight: 600; cursor: grab; }
+  #install .hint { font-size: 11px; opacity: .65; }
+  #install code { font-family: ui-monospace, monospace; }
 </style>
 </head>
 <body>
+<div id="install" hidden>
+  <div class="row">
+    <strong>Install:</strong>
+    drag&nbsp;<a id="bm" href="#" title="drag me to your bookmarks bar">agent-web</a>
+    to your bookmarks bar, or
+    <button id="copybm" class="secondary" type="button">copy bookmarklet code</button>
+  </div>
+  <div class="hint">
+    The link is generated for <code id="bm-host"></code> — the origin this page is served from.
+    On Firefox, paste the copied code into the <em>address/URL</em> field of a new bookmark
+    (it strips <code>javascript:</code> links pasted into the bar).
+  </div>
+</div>
 <header>
   <span>agent-web</span>
   <button id="stop" class="secondary" title="cancel the running turn">stop</button>
@@ -39,6 +57,40 @@
 
 <script type="module">
 import { start, stop } from "./agent-web.js";
+
+// --- Bookmarklet installer ------------------------------------------------
+// Only shown when the page is top-level (the bookmarklet's iframe loads this
+// same page, and there the install UI would be noise). The javascript: URL
+// is built from bookmarklet.js — the single source of truth — with its HOST
+// constant rewritten to the origin this page is served from, so the same
+// deployment works on localhost and in production.
+if (window.parent === window) {
+  const install = document.getElementById("install");
+  install.hidden = false;
+  document.getElementById("bm-host").textContent = location.origin;
+  fetch("./bookmarklet.js")
+    .then((r) => {
+      if (!r.ok) throw new Error(`fetch failed: ${r.status}`);
+      return r.text();
+    })
+    .then((src) => {
+      const patched = src.replace(
+        /const HOST = "[^"]*";/,
+        `const HOST = ${JSON.stringify(location.origin)};`,
+      );
+      if (patched === src) throw new Error("could not find HOST constant in bookmarklet.js");
+      const code = "javascript:" + patched;
+      document.getElementById("bm").href = code;
+      document.getElementById("copybm").addEventListener("click", async (e) => {
+        await navigator.clipboard.writeText(code);
+        e.target.textContent = "copied!";
+        setTimeout(() => (e.target.textContent = "copy bookmarklet code"), 1500);
+      });
+    })
+    .catch((err) => {
+      install.querySelector(".hint").textContent = "bookmarklet generation failed: " + err;
+    });
+}
 
 const log = document.getElementById("log");
 const input = document.getElementById("input");

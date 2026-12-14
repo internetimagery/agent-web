@@ -1,9 +1,10 @@
 // bookmarklet.js — source for the agent-web bookmarklet.
 //
-// To install: minify this file, wrap it as
-//   javascript:(function(){ ...body... })();
-// and save that as a bookmark. HOST below is the only thing to change for
-// a real deployment (must be served with permissive CORS, see serve.py).
+// To install: open the deployed site (e.g. http://localhost:8787) — its
+// index.html builds the javascript: link for you, with HOST rewritten to
+// whatever origin it was served from. Manual alternative: minify this file,
+// wrap it as javascript:(function(){ ...body... })(); edit HOST, and save
+// that as a bookmark. (Must be served with permissive CORS, see serve.py.)
 //
 // What it does (contract: DECISIONS.md D-001/D-004/D-015):
 //   1. Toggles an iframe pointing at HOST/index.html. The iframe runs on
