@@ -7,182 +7,96 @@
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
-  body {
-    margin: 0; font: 14px/1.45 system-ui, sans-serif;
-    display: flex; flex-direction: column; height: 100vh;
-  }
-  header {
-    padding: 8px 12px; font-weight: 600; border-bottom: 1px solid rgba(128,128,128,.3);
-    display: flex; justify-content: space-between; align-items: center;
-  }
-  #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-  .msg { max-width: 85%; padding: 6px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
-  .user  { align-self: flex-end; background: #2563eb; color: #fff; }
-  .agent { align-self: flex-start; background: rgba(128,128,128,.18); }
-  .event { align-self: center; font-size: 11px; opacity: .6; font-family: ui-monospace, monospace; }
-  form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid rgba(128,128,128,.3); }
-  input[type=text] { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(128,128,128,.4); background: transparent; color: inherit; }
-  button { padding: 8px 14px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; cursor: pointer; }
-  button.secondary { background: rgba(128,128,128,.25); color: inherit; }
-  #install { padding: 10px 12px; border-bottom: 1px solid rgba(128,128,128,.3); font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
-  #install .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  #bm { display: inline-block; padding: 6px 14px; border-radius: 8px; background: #2563eb; color: #fff; text-decoration: none; font-weight: 600; cursor: grab; }
-  #install .hint { font-size: 11px; opacity: .65; }
-  #install code { font-family: ui-monospace, monospace; }
+  body { margin: 0; font: 15px/1.55 system-ui, sans-serif; display: flex; justify-content: center; }
+  main { max-width: 640px; padding: 40px 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { opacity: .65; margin: 0 0 28px; }
+  .card { border: 1px solid rgba(128,128,128,.3); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  #bm { display: inline-block; padding: 8px 16px; border-radius: 8px; background: #2563eb; color: #fff; text-decoration: none; font-weight: 600; cursor: grab; }
+  button { padding: 8px 14px; border-radius: 8px; border: 0; background: rgba(128,128,128,.25); color: inherit; cursor: pointer; }
+  .hint { font-size: 12px; opacity: .65; margin-top: 8px; }
+  code { font-family: ui-monospace, monospace; font-size: 12px; }
+  a.plain { color: #2563eb; }
+  ul { margin: 8px 0; padding-left: 20px; }
 </style>
 </head>
 <body>
-<div id="install" hidden>
-  <div class="row">
-    <strong>Install:</strong>
-    drag&nbsp;<a id="bm" href="#" title="drag me to your bookmarks bar">agent-web</a>
-    to your bookmarks bar, or
-    <button id="copybm" class="secondary" type="button">copy bookmarklet code</button>
+<main>
+  <h1>agent-web</h1>
+  <p class="sub">An AI agent runtime compiled to WebAssembly, running on our origin —
+  activated on any website with a bookmarklet.</p>
+
+  <div class="card">
+    <h2>Install the bookmarklet</h2>
+    <div class="row">
+      drag&nbsp;<a id="bm" href="#" title="drag me to your bookmarks bar">agent-web</a>
+      to your bookmarks bar, or
+      <button id="copybm" type="button">copy bookmarklet code</button>
+    </div>
+    <div class="hint">
+      The link is generated for <code id="bm-host"></code> — the origin this page is served from.
+      Dragging works in Firefox and Chrome. If you paste instead: Firefox strips
+      <code>javascript:</code> from the bookmarks bar and address bar by design — paste the copied
+      code into the <em>Address</em> field of a new bookmark instead: Ctrl+Shift+O (Library) →
+      right-click in the left panel → New Bookmark.
+    </div>
   </div>
-  <div class="hint">
-    The link is generated for <code id="bm-host"></code> — the origin this page is served from.
-    Dragging the link works in Firefox and Chrome. If you paste instead: Firefox strips
-    <code>javascript:</code> from the bookmarks bar and address bar by design — paste the copied
-    code into the <em>Address</em> field of a new bookmark instead: Ctrl+Shift+O (Library) →
-    right-click in the left panel → New Bookmark.
+
+  <div class="card">
+    <h2>How it works</h2>
+    <ul>
+      <li>Clicking the bookmarklet opens an iframe hosted on <strong>our origin</strong>
+        (<code id="bm-origin"></code>): the agent, its wasm, its UI, and any API keys all live
+        there. The page you are on never sees any of it.</li>
+      <li>The page and the agent talk over <code>postMessage</code>: the agent asks for
+        tools (page info, run JavaScript on the page, …), the page answers. Tools that touch
+        the page ask your permission first.</li>
+      <li>All agent-web iframes share one origin, so settings and conversation storage follow
+        you from site to site.</li>
+    </ul>
+    <div class="hint">
+      This build runs a scripted <strong>fake model</strong> — no network, no API key.
+      Try sending <code>[[page_info {}]]</code> to see a tool call.
+      <a class="plain" href="app.html">Open the agent directly (standalone test)</a>.
+    </div>
   </div>
-</div>
-<header>
-  <span>agent-web</span>
-  <button id="stop" class="secondary" title="cancel the running turn">stop</button>
-</header>
-<div id="log"></div>
-<form id="chat">
-  <input id="input" type="text" placeholder="say something…" autocomplete="off">
-  <button type="submit">send</button>
-</form>
+</main>
 
 <script type="module">
-import { start, stop } from "./agent-web.js";
-
-// --- Bookmarklet installer ------------------------------------------------
-// Only shown when the page is top-level (the bookmarklet's iframe loads this
-// same page, and there the install UI would be noise). The javascript: URL
-// is built from bookmarklet.js — the single source of truth — with its HOST
-// constant rewritten to the origin this page is served from, so the same
-// deployment works on localhost and in production.
-if (window.parent === window) {
-  const install = document.getElementById("install");
-  install.hidden = false;
-  document.getElementById("bm-host").textContent = location.origin;
-  fetch("./bookmarklet.js")
-    .then((r) => {
-      if (!r.ok) throw new Error(`fetch failed: ${r.status}`);
-      return r.text();
-    })
-    .then((src) => {
-      const hostRe = /const HOST = "[^"]*";/;
-      if (!hostRe.test(src)) throw new Error("could not find HOST constant in bookmarklet.js");
-      // Note: on localhost the rewrite is a no-op (origin === default HOST);
-      // that is fine — test for the match, not for a changed string.
-      let patched = src.replace(
-        hostRe,
-        `const HOST = ${JSON.stringify(location.origin)};`,
-      );
-      // Strip whole-line comments: the bookmarklet payload should be code,
-      // not docs (smaller link, and it avoids starting with "javascript://").
-      // Safe here because bookmarklet.js has no trailing or block comments.
-      patched = patched.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
-      const code = "javascript:" + patched;
-      document.getElementById("bm").href = code;
-      document.getElementById("copybm").addEventListener("click", async (e) => {
-        await navigator.clipboard.writeText(code);
-        e.target.textContent = "copied!";
-        setTimeout(() => (e.target.textContent = "copy bookmarklet code"), 1500);
-      });
-    })
-    .catch((err) => {
-      install.querySelector(".hint").textContent = "bookmarklet generation failed: " + err;
+// Build the bookmarklet javascript: URL from bookmarklet.js — the single
+// source of truth — with its HOST constant rewritten to the origin this
+// page is served from, so the same deployment works on localhost and in
+// production.
+const hostRe = /const HOST = "[^"]*";/;
+fetch("./bookmarklet.js")
+  .then((r) => {
+    if (!r.ok) throw new Error(`fetch failed: ${r.status}`);
+    return r.text();
+  })
+  .then((src) => {
+    if (!hostRe.test(src)) throw new Error("could not find HOST constant in bookmarklet.js");
+    // Note: on localhost the rewrite is a no-op (origin === default HOST);
+    // that is fine — test for the match, not for a changed string.
+    let patched = src.replace(hostRe, `const HOST = ${JSON.stringify(location.origin)};`);
+    // Strip whole-line comments: the bookmarklet payload should be code,
+    // not docs (smaller link, and it avoids starting with "javascript://").
+    // Safe here because bookmarklet.js has no trailing or block comments.
+    patched = patched.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    const code = "javascript:" + patched;
+    document.getElementById("bm").href = code;
+    document.getElementById("bm-host").textContent = location.origin;
+    document.getElementById("bm-origin").textContent = location.origin;
+    document.getElementById("copybm").addEventListener("click", async (e) => {
+      await navigator.clipboard.writeText(code);
+      e.target.textContent = "copied!";
+      setTimeout(() => (e.target.textContent = "copy bookmarklet code"), 1500);
     });
-}
-
-const log = document.getElementById("log");
-const input = document.getElementById("input");
-let agent = null;
-
-function add(cls, text) {
-  const el = document.createElement("div");
-  el.className = "msg " + cls;
-  el.textContent = text;
-  log.appendChild(el);
-  log.scrollTop = log.scrollHeight;
-  return el;
-}
-
-function onEvent(json) {
-  const ev = JSON.parse(json);
-  switch (ev.type) {
-    case "message": {
-      // Fill the open "…" placeholder from turn_started if there is one.
-      const open = [...log.children].reverse().find(el => el.dataset.open);
-      if (open && open.textContent === "…") open.textContent = ev.text;
-      else add("agent", ev.text);
-      break;
-    }
-    case "delta": {
-      // append streaming deltas to the last agent bubble if it is still open
-      const last = log.lastElementChild;
-      if (last?.classList.contains("agent") && last.dataset.open) last.textContent += ev.text;
-      else { const el = add("agent", ev.text); el.dataset.open = "1"; }
-      break;
-    }
-    case "turn_started": { const el = add("agent", "…"); el.dataset.open = "1"; break; }
-    case "turn_done":
-    case "turn_error": {
-      const open = [...log.children].reverse().find(el => el.dataset.open);
-      if (open && open.textContent === "…") open.remove(); // placeholder never filled
-      else delete open?.dataset.open;
-      if (ev.type === "turn_error") add("event", "error: " + ev.error);
-      break;
-    }
-    case "tool_call": add("event", `tool → ${ev.name}(${JSON.stringify(ev.args)})`); break;
-    case "tool_result": add("event", `tool ← ${ev.ok ? "ok" : "error"}: ${String(ev.result).slice(0, 200)}`); break;
-    case "usage": add("event", `usage: ${ev.input_tokens ?? "?"} in / ${ev.output_tokens ?? "?"} out (${ev.model})`); break;
-    case "confirm": {
-      // D-010: a tool that requires permission waits for reply().
-      const el = add("agent", ev.prompt || `Allow ${ev.name}?`);
-      const row = document.createElement("div");
-      row.style.cssText = "display:flex;gap:8px;margin-top:6px";
-      const allow = document.createElement("button");
-      allow.textContent = "allow";
-      const deny = document.createElement("button");
-      deny.className = "secondary";
-      deny.textContent = "deny";
-      const answer = (ok) => { agent?.reply(ev.id, ok); row.remove(); };
-      allow.addEventListener("click", () => answer(true));
-      deny.addEventListener("click", () => answer(false));
-      row.append(allow, deny);
-      el.appendChild(row);
-      log.scrollTop = log.scrollHeight;
-      break;
-    }
-    default: add("event", json);
-  }
-}
-
-async function ensureAgent() {
-  if (!agent) agent = await start({ onEvent });
-  return agent;
-}
-
-document.getElementById("chat").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const text = input.value.trim();
-  if (!text) return;
-  input.value = "";
-  add("user", text);
-  const a = await ensureAgent();
-  try { await a.send(text); } catch (err) { add("event", "send failed: " + err); }
-});
-
-document.getElementById("stop").addEventListener("click", () => {
-  agent?.stop();
-});
+  })
+  .catch((err) => {
+    document.getElementById("bm-host").textContent = "bookmarklet generation failed: " + err;
+  });
 </script>
 </body>
 </html>

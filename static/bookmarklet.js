@@ -7,7 +7,7 @@
 // that as a bookmark. (Must be served with permissive CORS, see serve.py.)
 //
 // What it does (contract: DECISIONS.md D-001/D-004/D-015):
-//   1. Toggles an iframe pointing at HOST/index.html. The iframe runs on
+//   1. Toggles an iframe pointing at HOST/app.html. The iframe runs on
 //      OUR origin: the agent runtime, its wasm, its GUI, config, and API
 //      keys all live there. The host page never sees any of that.
 //   2. Provides the tool set (DEFAULT_TOOLS below, or override with
@@ -131,7 +131,7 @@ const DEFAULT_TOOLS = [
   // The iframe: our origin, our storage, our GUI, our keys.
   const frame = document.createElement("iframe");
   frame.id = IFRAME_ID;
-  frame.src = HOST + "/index.html";
+  frame.src = HOST + "/app.html";
   frame.style.cssText =
     "position:fixed;bottom:12px;right:12px;width:380px;height:520px;" +
     "z-index:2147483647;border:1px solid #888;border-radius:12px;" +

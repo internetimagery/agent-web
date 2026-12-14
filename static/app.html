@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-web — agent</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font: 14px/1.45 system-ui, sans-serif;
+    display: flex; flex-direction: column; height: 100vh;
+  }
+  header {
+    padding: 8px 12px; font-weight: 600; border-bottom: 1px solid rgba(128,128,128,.3);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 85%; padding: 6px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
+  .user  { align-self: flex-end; background: #2563eb; color: #fff; }
+  .agent { align-self: flex-start; background: rgba(128,128,128,.18); }
+  .event { align-self: center; font-size: 11px; opacity: .6; font-family: ui-monospace, monospace; }
+  form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid rgba(128,128,128,.3); }
+  input[type=text] { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(128,128,128,.4); background: transparent; color: inherit; }
+  button { padding: 8px 14px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; cursor: pointer; }
+  button.secondary { background: rgba(128,128,128,.25); color: inherit; }
+</style>
+</head>
+<body>
+<header>
+  <span>agent-web</span>
+  <button id="stop" class="secondary" title="cancel the running turn">stop</button>
+</header>
+<div id="log"></div>
+<form id="chat">
+  <input id="input" type="text" placeholder="say something…" autocomplete="off">
+  <button type="submit">send</button>
+</form>
+
+<script type="module">
+import { start, stop } from "./agent-web.js";
+
+const log = document.getElementById("log");
+const input = document.getElementById("input");
+let agent = null;
+
+function add(cls, text) {
+  const el = document.createElement("div");
+  el.className = "msg " + cls;
+  el.textContent = text;
+  log.appendChild(el);
+  log.scrollTop = log.scrollHeight;
+  return el;
+}
+
+function onEvent(json) {
+  const ev = JSON.parse(json);
+  switch (ev.type) {
+    case "message": {
+      // Fill the open "…" placeholder from turn_started if there is one.
+      const open = [...log.children].reverse().find(el => el.dataset.open);
+      if (open && open.textContent === "…") open.textContent = ev.text;
+      else add("agent", ev.text);
+      break;
+    }
+    case "delta": {
+      // append streaming deltas to the last agent bubble if it is still open
+      const last = log.lastElementChild;
+      if (last?.classList.contains("agent") && last.dataset.open) last.textContent += ev.text;
+      else { const el = add("agent", ev.text); el.dataset.open = "1"; }
+      break;
+    }
+    case "turn_started": { const el = add("agent", "…"); el.dataset.open = "1"; break; }
+    case "turn_done":
+    case "turn_error": {
+      const open = [...log.children].reverse().find(el => el.dataset.open);
+      if (open && open.textContent === "…") open.remove(); // placeholder never filled
+      else delete open?.dataset.open;
+      if (ev.type === "turn_error") add("event", "error: " + ev.error);
+      break;
+    }
+    case "tool_call": add("event", `tool → ${ev.name}(${JSON.stringify(ev.args)})`); break;
+    case "tool_result": add("event", `tool ← ${ev.ok ? "ok" : "error"}: ${String(ev.result).slice(0, 200)}`); break;
+    case "usage": add("event", `usage: ${ev.input_tokens ?? "?"} in / ${ev.output_tokens ?? "?"} out (${ev.model})`); break;
+    case "confirm": {
+      // D-010: a tool that requires permission waits for reply().
+      const el = add("agent", ev.prompt || `Allow ${ev.name}?`);
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;margin-top:6px";
+      const allow = document.createElement("button");
+      allow.textContent = "allow";
+      const deny = document.createElement("button");
+      deny.className = "secondary";
+      deny.textContent = "deny";
+      const answer = (ok) => { agent?.reply(ev.id, ok); row.remove(); };
+      allow.addEventListener("click", () => answer(true));
+      deny.addEventListener("click", () => answer(false));
+      row.append(allow, deny);
+      el.appendChild(row);
+      log.scrollTop = log.scrollHeight;
+      break;
+    }
+    default: add("event", json);
+  }
+}
+
+async function ensureAgent() {
+  if (!agent) agent = await start({ onEvent });
+  return agent;
+}
+
+document.getElementById("chat").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  add("user", text);
+  const a = await ensureAgent();
+  try { await a.send(text); } catch (err) { add("event", "send failed: " + err); }
+});
+
+document.getElementById("stop").addEventListener("click", () => {
+  agent?.stop();
+});
+</script>
+</body>
+</html>
