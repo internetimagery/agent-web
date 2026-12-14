@@ -41,8 +41,10 @@
   </div>
   <div class="hint">
     The link is generated for <code id="bm-host"></code> — the origin this page is served from.
-    On Firefox, paste the copied code into the <em>address/URL</em> field of a new bookmark
-    (it strips <code>javascript:</code> links pasted into the bar).
+    Dragging the link works in Firefox and Chrome. If you paste instead: Firefox strips
+    <code>javascript:</code> from the bookmarks bar and address bar by design — paste the copied
+    code into the <em>Address</em> field of a new bookmark instead: Ctrl+Shift+O (Library) →
+    right-click in the left panel → New Bookmark.
   </div>
 </div>
 <header>
@@ -78,10 +80,14 @@ if (window.parent === window) {
       if (!hostRe.test(src)) throw new Error("could not find HOST constant in bookmarklet.js");
       // Note: on localhost the rewrite is a no-op (origin === default HOST);
       // that is fine — test for the match, not for a changed string.
-      const patched = src.replace(
+      let patched = src.replace(
         hostRe,
         `const HOST = ${JSON.stringify(location.origin)};`,
       );
+      // Strip whole-line comments: the bookmarklet payload should be code,
+      // not docs (smaller link, and it avoids starting with "javascript://").
+      // Safe here because bookmarklet.js has no trailing or block comments.
+      patched = patched.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
       const code = "javascript:" + patched;
       document.getElementById("bm").href = code;
       document.getElementById("copybm").addEventListener("click", async (e) => {
