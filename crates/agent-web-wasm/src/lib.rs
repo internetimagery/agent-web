@@ -1,0 +1,452 @@
+//! agent-web-wasm — minimal, opinionated JS API for the in-browser agent runtime.
+//!
+//! The whole surface is (contract: DECISIONS.md D-002/D-003/D-013):
+//!
+//! ```js
+//! const agent = AgentWeb.start({
+//!   onEvent,       // required — onEvent(jsonString), one event channel
+//!   systemPrompt,  // optional — replaces the default system prompt
+//!   tools,         // optional — D-015 tool definitions, as pure data
+//!   config,        // optional — opinionated bag (model, ...)
+//!   pageUrl,       // optional — the host page URL (tool `hosts` filtering)
+//! });
+//! agent.send("do the thing");   // -> Promise, resolves when the turn ends
+//! agent.stop();                 // cancel the running turn
+//! agent.reply(id, allow);       // answer a `confirm` event (tool approval)
+//! ```
+//!
+//! Everything else (provider, session state, the state machine) is
+//! opinionated inside this crate on purpose. The host page and the
+//! bookmarklet never see oi-kit.
+//!
+//! First pass (PLAN.md P1): oi-kit's `StateMachine` driven in memory over
+//! an in-memory store, with the scripted fake provider (no account, no
+//! model, no network) and host tools dispatched to the page over the
+//! postMessage bridge. The real provider lands in P2 behind the same
+//! `Provider` trait.
+
+use std::sync::{Arc, Mutex};
+
+use js_sys::Function;
+use wasm_bindgen::prelude::*;
+
+mod bridge;
+mod glue;
+
+pub use bridge::{ToolDef, ToolParam};
+use bridge::{Approvals, Bridge, PageTools};
+use glue::provider::FakeProvider;
+use glue::store::{Listener, Runtime, SendSync, Session, Store, Effect};
+
+use anyhow::Result;
+use async_trait::async_trait;
+use oi_kit_agent::inference::InferenceRunner;
+use oi_kit_agent::machine::{SessionLoader, StateMachine, Step};
+use oi_kit_agent::operation::{Emitter, Operation, RunStatus};
+use oi_kit_agent::tool::ToolOperation;
+use oi_kit_provider_types::conversation::Conversation;
+use oi_kit_provider_types::model::ModelConfig;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+/// Passes a turn may take before the loop calls it broken. Each model call
+/// or tool batch is one pass.
+const MAX_PASSES: usize = 200;
+
+const DEFAULT_SYSTEM_PROMPT: &str = "You are agent-web, an assistant running in the \
+user's browser. You can use the provided tools to read and act on the page. Be \
+concise. When a tool's result matters, quote the parts you relied on.";
+
+/// The system prompt as an oi-kit operation (D-013: the host may replace it).
+pub struct SystemPromptOp(pub String);
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl Operation<Session, Effect> for SystemPromptOp {
+    fn name(&self) -> &'static str {
+        "system_prompt"
+    }
+
+    async fn prompt_parts(
+        &self,
+        _session: &Session,
+        _conversation: &Conversation,
+    ) -> Result<Vec<(String, String)>> {
+        Ok(vec![("system".into(), self.0.clone())])
+    }
+}
+
+/// Build the opinionated `ModelConfig` from the host's `config` bag.
+/// Only `model` is read in the first pass; everything else keeps oi-kit's
+/// off defaults.
+fn model_config(config: &Option<serde_json::Value>) -> ModelConfig {
+    let model_name = config
+        .as_ref()
+        .and_then(|c| c.get("model"))
+        .and_then(|m| m.as_str())
+        .unwrap_or("fake")
+        .to_owned();
+    ModelConfig {
+        model_name,
+        context_limit: None,
+        temperature: None,
+        max_tokens: None,
+        toolshim: false,
+        toolshim_model: None,
+        request_params: None,
+        reasoning: None,
+        supports_vision: None,
+        request_headers: None,
+    }
+}
+
+/// The hostname of a URL, parsed without web-sys so it works everywhere.
+fn hostname_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map(|(_, h)| h).unwrap_or(host);
+    let host = host.split(':').next().unwrap_or("");
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_owned())
+    }
+}
+
+/// Everything one `Agent` owns.
+struct Inner {
+    store: Arc<Store>,
+    provider: Arc<FakeProvider>,
+    system_prompt: String,
+    tools: Vec<ToolDef>,
+    page_hostname: Option<String>,
+    bridge: Arc<Bridge>,
+    approvals: Arc<Approvals>,
+    model: ModelConfig,
+    busy: Mutex<bool>,
+    cancel: Mutex<Option<CancellationToken>>,
+}
+
+/// One turn, driven to its end in memory. Assembly mirrors durable-oi's
+/// `glue/turn.rs`: system prompt, then tools, then inference last.
+async fn run_turn(inner: &Arc<Inner>, text: &str) -> Result<()> {
+    {
+        let mut busy = inner.busy.lock().unwrap();
+        if *busy {
+            anyhow::bail!("a turn is already running");
+        }
+        *busy = true;
+    }
+    let outcome = run_turn_inner(inner, text).await;
+    *inner.busy.lock().unwrap() = false;
+    *inner.cancel.lock().unwrap() = None;
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            inner.store.emit(json!({"type": "turn_error", "error": error.to_string()}));
+            Err(error)
+        }
+    }
+}
+
+async fn run_turn_inner(inner: &Arc<Inner>, text: &str) -> Result<()> {
+    let cancel = CancellationToken::new();
+    *inner.cancel.lock().unwrap() = Some(cancel.clone());
+
+    inner.store.push_user(text);
+    inner.store.emit(json!({"type": "turn_started"}));
+
+    // Machine assembly: system prompt, host tools, inference last.
+    let mut steps: Vec<Step<Session, Effect>> = Vec::new();
+    steps.push(Step::Operation(Arc::new(SystemPromptOp(inner.system_prompt.clone()))));
+    if !inner.tools.is_empty() {
+        let page_tools = PageTools::new(
+            inner.tools.clone(),
+            inner.page_hostname.clone(),
+            inner.bridge.clone(),
+            inner.approvals.clone(),
+            {
+                // The store's listener, for tool_call/tool_result/confirm events.
+                let store = inner.store.clone();
+                Arc::new(move |event: serde_json::Value| store.emit(event))
+            },
+        );
+        steps.push(Step::Operation(Arc::new(
+            ToolOperation::<Session>::new().with_provider(Arc::new(page_tools)),
+        )));
+    }
+    steps.push(Step::Inference(Arc::new(InferenceRunner::<Session, Effect>::new(
+        inner.provider.clone(),
+        inner.model.clone(),
+    ))));
+    let machine = StateMachine::new(steps, cancel.clone());
+
+    let runtime = Runtime(inner.store.clone());
+    // oi-kit's own event channel; this crate reports through the store's
+    // listener instead, so the receiver is dropped.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let emit = Emitter::new(tx, cancel.clone());
+
+    let mut passes = 0;
+    let mut stopped = false;
+    loop {
+        passes += 1;
+        if passes > MAX_PASSES {
+            anyhow::bail!("the turn took more than {MAX_PASSES} passes");
+        }
+        let session = runtime.load("session").await?;
+        let mut step = machine.step(&session, &emit).await?;
+        let applied = step.applied_step;
+        machine.apply(&runtime, &session, &mut step.effects, &emit).await?;
+        match step.status {
+            RunStatus::Continuing => {
+                // Nothing applied and nothing to save: the machine has no
+                // work left; do not spin.
+                if applied.is_none() && step.effects.is_empty() {
+                    break;
+                }
+            }
+            RunStatus::Yielded => break,
+            RunStatus::Cancelled => {
+                stopped = true;
+                break;
+            }
+        }
+    }
+    // Answers what a Stop interrupted and saves what the interrupted step held.
+    machine.finalize(&runtime, "session", &emit).await?;
+
+    inner.store.emit(json!({"type": "turn_done", "stopped": stopped}));
+    Ok(())
+}
+
+/// A running agent.
+#[wasm_bindgen]
+pub struct Agent {
+    inner: Arc<Inner>,
+}
+
+#[wasm_bindgen]
+impl Agent {
+    /// Send a user message and run one turn. The returned promise resolves
+    /// when the turn ends (done, stopped, or rejected on error).
+    pub fn send(&self, text: &str) -> js_sys::Promise {
+        js_sys::Promise::new(&mut move |resolve, reject| {
+            let inner = self.inner.clone();
+            let text = text.to_owned();
+            let finish = move |result: Result<()>| match result {
+                Ok(()) => {
+                    let _ = resolve.call0(&JsValue::NULL);
+                }
+                Err(error) => {
+                    let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error.to_string()));
+                }
+            };
+            #[cfg(target_arch = "wasm32")]
+            wasm_bindgen_futures::spawn_local(async move { finish(run_turn(&inner, &text).await) });
+            // Host target (cargo check / tests): no browser event loop, so
+            // the turn is driven inline.
+            #[cfg(not(target_arch = "wasm32"))]
+            finish(futures::executor::block_on(run_turn(&inner, &text)));
+        })
+    }
+
+    /// Cancel the running turn, if any.
+    pub fn stop(&self) {
+        if let Some(cancel) = self.inner.cancel.lock().unwrap().as_ref() {
+            cancel.cancel();
+        }
+    }
+
+    /// Answer a `confirm` event (D-010): allow or deny a tool call.
+    pub fn reply(&self, id: &str, allow: bool) {
+        self.inner.approvals.reply(id, allow);
+    }
+}
+
+fn opt_string(options: &JsValue, key: &str) -> Option<String> {
+    let v = js_sys::Reflect::get(options, &JsValue::from_str(key)).ok()?;
+    if v.is_undefined() || v.is_null() {
+        return None;
+    }
+    v.as_string()
+}
+
+fn opt_json(options: &JsValue, key: &str) -> Option<serde_json::Value> {
+    let v = js_sys::Reflect::get(options, &JsValue::from_str(key)).ok()?;
+    if v.is_undefined() || v.is_null() {
+        return None;
+    }
+    serde_wasm_bindgen::from_value(v).ok()
+}
+
+fn opt_tools(options: &JsValue) -> Result<Vec<ToolDef>, JsValue> {
+    let v = js_sys::Reflect::get(options, &JsValue::from_str("tools"))
+        .map_err(|e| JsValue::from_str(&format!("reflect error: {e:?}")))?;
+    if v.is_undefined() || v.is_null() {
+        return Ok(Vec::new());
+    }
+    let tools = serde_wasm_bindgen::from_value::<Vec<ToolDef>>(v)
+        .map_err(|e| JsValue::from_str(&format!("options.tools invalid: {e}")))?;
+    bridge::validate_tools(&tools).map_err(|e| JsValue::from_str(&e))?;
+    Ok(tools)
+}
+
+/// Start the agent runtime. Options (D-013):
+/// - `onEvent` (required): `Function` called with one JSON string per event.
+/// - `systemPrompt` (optional): replaces the default system prompt.
+/// - `tools` (optional): D-015 tool definitions, as pure data.
+/// - `config` (optional): opinionated bag (`model`, ...).
+/// - `pageUrl` (optional): the host page URL, for tool `hosts` filtering.
+#[wasm_bindgen]
+pub fn start(options: JsValue) -> Result<Agent, JsValue> {
+    let on_event = js_sys::Reflect::get(&options, &JsValue::from_str("onEvent"))
+        .map_err(|e| JsValue::from_str(&format!("reflect error: {e:?}")))?;
+    let on_event = on_event
+        .dyn_into::<Function>()
+        .map_err(|_| JsValue::from_str("options.onEvent must be a function"))?;
+    let on_event = SendSync(on_event);
+    let listener: Listener = Arc::new(move |event: serde_json::Value| {
+        let _ = on_event.0.call1(&JsValue::NULL, &JsValue::from_str(&event.to_string()));
+    });
+
+    let tools = opt_tools(&options)?;
+    let config = opt_json(&options, "config");
+    let page_url = opt_string(&options, "pageUrl");
+    let page_hostname = page_url.as_deref().and_then(hostname_of);
+
+    let bridge = Arc::new(Bridge::new());
+    bridge::install_listener(bridge.clone());
+
+    Ok(Agent {
+        inner: Arc::new(Inner {
+            store: Arc::new(Store::new(listener)),
+            provider: Arc::new(FakeProvider::new()),
+            system_prompt: opt_string(&options, "systemPrompt")
+                .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_owned()),
+            tools,
+            page_hostname,
+            bridge,
+            approvals: Arc::new(Approvals::new()),
+            model: model_config(&config),
+            busy: Mutex::new(false),
+            cancel: Mutex::new(None),
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Collect events from a driven turn.
+    fn harness(tools: Vec<ToolDef>) -> (Arc<Inner>, Arc<Mutex<Vec<serde_json::Value>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let collector = events.clone();
+        let listener: Listener = Arc::new(move |event: serde_json::Value| {
+            collector.lock().unwrap().push(event);
+        });
+        let inner = Arc::new(Inner {
+            store: Arc::new(Store::new(listener)),
+            provider: Arc::new(FakeProvider::new()),
+            system_prompt: DEFAULT_SYSTEM_PROMPT.to_owned(),
+            tools,
+            page_hostname: None,
+            bridge: Arc::new(Bridge::new()),
+            approvals: Arc::new(Approvals::new()),
+            model: model_config(&None),
+            busy: Mutex::new(false),
+            cancel: Mutex::new(None),
+        });
+        (inner, events)
+    }
+
+    fn types(events: &[serde_json::Value]) -> Vec<String> {
+        events.iter().filter_map(|e| e["type"].as_str().map(String::from)).collect()
+    }
+
+    #[test]
+    fn turn_runs_end_to_end_with_fake_provider() {
+        let (inner, events) = harness(Vec::new());
+        futures::executor::block_on(run_turn(&inner, "hello there")).unwrap();
+        let events = events.lock().unwrap().clone();
+        let seen = types(&events);
+        assert_eq!(seen.first().map(String::as_str), Some("turn_started"));
+        assert!(seen.contains(&"message".to_string()), "events: {seen:?}");
+        assert!(seen.contains(&"usage".to_string()), "events: {seen:?}");
+        assert_eq!(seen.last().map(String::as_str), Some("turn_done"));
+        let answer = events
+            .iter()
+            .find(|e| e["type"] == "message")
+            .and_then(|e| e["text"].as_str())
+            .unwrap_or("");
+        assert!(answer.contains("I read"), "fake should quote what it read: {answer}");
+        assert!(answer.contains("hello there"));
+    }
+
+    #[test]
+    fn tool_directive_reaches_the_provider_and_comes_back() {
+        // The fake model calls [[greet {}]] when `greet` is offered.
+        let mut parameters = std::collections::HashMap::new();
+        parameters.insert(
+            "who".into(),
+            ToolParam { kind: "string".into(), description: "who".into(), required: true },
+        );
+        let greet = ToolDef {
+            name: "greet".into(),
+            description: "greet someone".into(),
+            source: "return `hi ${args.who}`;".into(),
+            parameters,
+            hosts: Vec::new(),
+            requires_permission: false,
+            timeout: None,
+        };
+        let (inner, events) = harness(vec![greet]);
+        futures::executor::block_on(run_turn(&inner, "call [[greet {\"who\":\"world\"}]]")).unwrap();
+        let events = events.lock().unwrap().clone();
+        let seen = types(&events);
+        assert!(seen.contains(&"tool_call".to_string()), "events: {seen:?}");
+        assert!(seen.contains(&"tool_result".to_string()), "events: {seen:?}");
+        // On host targets the bridge cannot reach a page, so the call comes
+        // back as an error — but it traveled the whole path: model ->
+        // ToolOperation -> PageTools -> bridge.
+        let result = events.iter().find(|e| e["type"] == "tool_result").unwrap();
+        assert_eq!(result["ok"], false);
+        assert!(result["result"].as_str().unwrap().contains("browser"));
+    }
+
+    #[test]
+    fn hostname_parsing() {
+        assert_eq!(hostname_of("https://jira.example.com/a/b?c=1").as_deref(), Some("jira.example.com"));
+        assert_eq!(hostname_of("http://localhost:8787/").as_deref(), Some("localhost"));
+        assert_eq!(hostname_of("user@host.com").as_deref(), Some("host.com"));
+        assert_eq!(hostname_of(""), None);
+    }
+
+    #[test]
+    fn host_glob_matching() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(bridge::host_matches(&p(&["*.atlassian.net"]), "acme.atlassian.net"));
+        assert!(!bridge::host_matches(&p(&["*.atlassian.net"]), "atlassian.net.evil.com"));
+        assert!(bridge::host_matches(&p(&["app.github.io"]), "app.github.io"));
+        assert!(!bridge::host_matches(&p(&["app.github.io"]), "other.github.io"));
+        assert!(bridge::host_matches(&p(&[]), "anything.example"));
+        assert!(bridge::host_matches(&p(&["*"]), "whatever"));
+    }
+
+    #[test]
+    fn tool_names_validated() {
+        let def = |name: &str| ToolDef {
+            name: name.into(),
+            description: String::new(),
+            source: String::new(),
+            parameters: Default::default(),
+            hosts: Vec::new(),
+            requires_permission: false,
+            timeout: None,
+        };
+        assert!(bridge::validate_tools(&[def("ok_name-1")]).is_ok());
+        assert!(bridge::validate_tools(&[def("ok"), def("ok")]).is_err());
+        assert!(bridge::validate_tools(&[def("bad name")]).is_err());
+    }
+}

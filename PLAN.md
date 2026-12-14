@@ -1,0 +1,298 @@
+# PLAN — agent_web
+
+Browser-hosted agent runtime: oi-kit compiled to wasm, hosted in a
+same-origin iframe opened by a bookmarklet, able to run JavaScript on the
+host page. Research context lives in `NOTES.md`; binding agreements live
+in `DECISIONS.md` — **update both as the plan/decisions evolve.**
+
+The plan has three pillars. Each phase below maps to a pillar.
+
+---
+
+## Design flow (at a glance)
+
+### Who lives where (D-001: same-origin iframe)
+
+```
+┌─────────────────────────────── host page (e.g. jira.acme.com) ───────────────────────────────┐
+│                                                                                               │
+│   page's own JS (we never touch it)                                                           │
+│                                                                                               │
+│   bookmarklet bridge  ◄──────── postMessage ────────►  ┌─────────────────────────────────┐   │
+│   · answers `hello` with                          D-015 │  IFRAME — OUR origin (Pages)    │   │
+│     { url, tools }                                protocol │  ┌───────────────────────────┐ │   │
+│   · runs tool `source` on the page                │     │  │ static/                 │ │   │
+│     (page_info, run_js, host tools)               │     │  │  index.html  (panel/GUI) │ │   │
+│   · enforces tool timeout (30s default)           │     │  │  agent-web.js (handshake)│ │   │
+│                                                      │     │  ├───────────────────────────┤ │   │
+│                                                      │     │  │ wasm (agent-web-wasm)   │ │   │
+│                                                      │     │  │  oi-kit StateMachine     │ │   │
+│                                                      │     │  │  provider · tools · glue │ │   │
+│                                                      │     │  │  config + API keys       │ │   │
+│                                                      │     │  │  localStorage            │ │   │
+│                                                      │     │  └───────────────────────────┘ │   │
+│                                                      │     └─────────────────────────────────┘   │
+└───────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+The host page only ever runs the tiny bridge. The runtime, GUI, config,
+and keys all live on our origin, where localStorage is shared by every
+site that opens the bookmarklet.
+
+### One turn (what `agent.send(text)` does)
+
+```
+ user types          agent-web.js            wasm runtime                    host page
+    │                     │                        │                              │
+    ├─ send(text) ───────►│                        │                              │
+    │                     ├─ start() once ────────►│                              │
+    │                     │   (handshake first:    │                              │
+    │                     │    hello/hello-ack     │                              │
+    │                     │    brings url + tools) │                              │
+    │                     │                        │                              │
+    │              turn_started ◄── event          │                              │
+    │                     │   push user message    │                              │
+    │                     │   step machine:        │                              │
+    │                     │     system_prompt      │                              │
+    │                     │     tool operation ────┼── model call (fake now,      │
+    │                     │     inference  ◄───────┼──   provider in P2)          │
+    │              message/usage ◄── events        │                              │
+    │                     │   ...tool calls? see below...                        │
+    │                     │   model answers in words│                             │
+    │               turn_done ◄── event            │                              │
+    │◄── promise resolves ┤                        │                              │
+```
+
+The machine steps until it yields (plain answer), cancels (stop), or hits
+the pass guard. Every effect that lands (message, usage) becomes one event
+on the single `onEvent` channel (D-003).
+
+### A tool call crossing into the page (D-004/D-015)
+
+```
+ wasm (iframe)                          bookmarklet bridge (host page)
+     │                                          │
+     │  hosts glob match? ── no ──► hidden from model entirely
+     │        │ yes                                        │
+     │  requiresPermission?                             │
+     │        │ yes                                      │
+     │  confirm event ──► GUI shows code + allow/deny   │
+     │        │            agent.reply(id, allow)       │
+     │        │ denied ──► tool result: "user denied"   │
+     │        ▼                                         │
+     │  tool_call event ───────────────────────────────►│
+     │  postMessage {kind:"tool:call", id, name, args} │
+     │                                          ├─ find tool, check host glob
+     │                                          ├─ run source via new Function
+     │                                          │   (Promise.race with timeout)
+     │  oneshot resolved ◄──────────────────────┤
+     │  tool_result event ◄── {kind:"tool:result", id, ok, result}
+     │        ▼
+     │  result goes back into the conversation;
+     │  machine steps again (model sees the result)
+```
+
+Functions cannot cross postMessage, so tools are pure JSON data (D-015);
+only `{id, name, args}` travel to the page, and the page keeps the source.
+
+---
+
+## Pillar 1 — DevOps: fresh clone → running system
+
+Goal: a new contributor clones the repo, runs **one command**, and has a
+working local system (server + built wasm). No tribal knowledge.
+
+### 1.1 Toolchain pinning
+- `rust-toolchain.toml` pinning the Rust version **with
+  `targets = ["wasm32-unknown-unknown"]`** — rustup auto-installs the wasm
+  target on first `cargo` invocation in the repo, so the target is not
+  tribal knowledge.
+- Pin `oi-kit-agent` / `oi-kit-provider-types` to an **exact version**
+  (alphas break; docs themselves warn about this). Bumping is a deliberate
+  PR, never `cargo update` drift.
+- Pin `wasm-bindgen` exactly (durable-oi pinned 0.2.128 after a
+  wasm-streams class collision — aaif-goose/goose#14037).
+
+### 1.2 Single entry point
+- `Makefile` at repo root (make is universal; no just dependency):
+  - `make setup`   → `scripts/bootstrap.sh` (checks, prints exact install
+    commands for anything missing — never auto-installs)
+  - `make build`   → wasm build → `static/pkg/`
+  - `make serve`   → `scripts/serve.py` on :8787
+  - `make dev`     → serve + rebuild-on-change loop
+  - `make test`    → cargo test (native) + wasm tests when toolchain present
+  - `make bookmarklet` → minify `static/bookmarklet.js` → printable
+    `javascript:` URI
+- `scripts/bootstrap.sh` — **check-only** script: verifies rust, wasm
+  target, wasm-pack, clang/llvm-ar, python3; prints the exact commands to
+  install whatever is missing and exits non-zero if anything is absent.
+- `README.md` quickstart: clone → `make setup && make dev` → open
+  `http://localhost:8787` → install bookmarklet from the page.
+
+### 1.3 Build pipeline & deployment (D-014)
+- `make build` → `wasm-pack build crates/agent-web-wasm --target web
+  --release --outdir static/pkg` (profile: opt-level=s, lto, cg=1).
+- **The artifact is committed to git** (`static/pkg/` is no longer
+  gitignored): GitHub Pages serves the repo directly, so a bookmarklet
+  user needs no toolchain and deployed JS == repo contents. Commit the
+  artifact alongside the source change that produced it.
+- `clang`/`llvm-ar` needed for transitive `zstd-sys` (until goose#12659).
+- Pages layout decided at P5 (root `index.html` redirect into `static/`,
+  or a `docs/` copy step); bookmarklet `HOST` points at the Pages URL.
+- Future alternative (not now): Actions-built Pages deploy without
+  committed artifacts.
+
+### 1.4 Testing layers
+- Native `cargo test` for pure logic (event serialization, settings
+  parsing) — no wasm toolchain needed.
+- `wasm-bindgen-test` for wasm-specific behavior (JS interop, timers).
+- `static/index.html` harness doubles as the manual E2E surface.
+
+---
+
+## Pillar 2 — Wasm: API surface & the opinionated core
+
+Principle: **the JS API is tiny; the crate is opinionated.** Anything a
+user could reasonably want to configure goes through the iframe UI
+(Pillar 3) and lands in the iframe-origin localStorage — not through the
+API. The API exists for the *page*, and pages need exactly: start, talk,
+stop, answer-confirmations.
+
+### 2.1 The complete API (D-010/D-013 — implemented in the stub)
+```js
+const agent = AgentWeb.start({
+  onEvent,       // required — the one event channel
+  systemPrompt,  // optional — replaces the default system prompt
+  tools,         // optional — tool definitions, D-015 schema v1 (data-only)
+  config,        // optional — opinionated bag (model, baseUrl, ...)
+});
+agent.send(text);          // Promise — resolves at turn end
+agent.stop();              // cancel running turn
+agent.reply(id, allow);    // answer a `confirm` event (tool approval)
+```
+Four members. No session ids, no per-call options, no event
+un/subscription — one channel, one agent. The API key is deliberately
+not a startup option (it would leak to page context); it lives in the
+iframe-origin localStorage via the settings UI (D-013).
+
+### 2.2 What belongs inside the opinionated crate
+- Provider choice + adapter (default decided in P2; model/key via settings).
+- State machine assembly + turn driving (durable-oi `turn.rs` pattern).
+- Session persistence (in-memory → localStorage, keyed conversation).
+- The event emitter (single typed channel, `events.rs` as the source of
+  truth for D-003).
+- The page-tool bridge (postMessage to parent, hello handshake).
+- Page context injection (URL/title auto-prepended — D-011).
+- Retry/cancellation policy.
+
+### 2.3 What deliberately does NOT belong (and why)
+- **Session management** — one opinionated conversation; "new chat" is a UI
+  action, not an API call.
+- **API keys via API** — page context would see them (D-013); keys live in
+  iframe-origin localStorage via the settings UI.
+- **Tool execution in wasm** — host tools are data (D-015); execution is
+  the host's, over the bridge. The runtime dispatches and displays, it
+  does not implement host tools.
+- **Event filtering/subscriptions** — one channel, consumers ignore what
+  they don't know (forward-compat rule already in D-003).
+- **History mutation** — the conversation is the state machine's source of
+  truth; the UI can clear it, nothing else.
+
+### 2.4 Event contract v1 (extends D-003)
+Adds the confirmation flow:
+- `confirm` — `{type:"confirm", id, name, args, prompt}` — a tool wants
+  approval; answered via `agent.reply(id, allow)`.
+Everything else from v0 stands (`turn_started`, `delta`, `message`,
+`tool_call`, `tool_result`, `usage`, `turn_done`, `turn_error`).
+
+### 2.5 Crate layout
+```
+crates/agent-web-wasm/src/
+├── lib.rs        # the 4-member API, nothing else exported
+├── events.rs     # typed event enum — single source of truth for D-003
+├── settings.rs   # settings schema + localStorage load/save
+├── glue/         # session store, machine driver (oi-kit wiring)
+├── provider/     # provider adapter (P2)
+└── tools/        # page tools over the postMessage bridge (P4)
+```
+
+### 2.6 Phases (unchanged order, pillar-tagged)
+- **P1** oi-kit integration, fake provider, wasm build pipeline.
+  *(Pillar 1+2)* — **first pass done**: real StateMachine over an
+  in-memory store, scripted fake provider, host-tool dispatch over the
+  bridge (incl. confirm + reply), handshake in agent-web.js, 5 passing
+  tests incl. two end-to-end turns. **Blocked only on clang** for the
+  wasm-pack build (zstd-sys needs it; see Known risks / D-016).
+- **P2** real provider + streaming deltas/usage. *(Pillar 2)*
+- **P3** localStorage/IndexedDB persistence + settings UI wiring. *(Pillar 2+3)*
+- **P4** page tools polish (allow-always per site), subagent. *(Pillar 2+3)*
+- **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*
+
+---
+
+## Pillar 3 — Host: what the user sees and is shown
+
+The user's journey is three moments; design each one.
+
+### 3.1 Install moment (first time)
+- A landing page (our hosted `static/index.html` opened directly, or a
+  small `install.html`) with one giant draggable link: **"⤓ Drag me to
+  your bookmarks bar"**. Classic bookmarklet-install pattern.
+- One-sentence explanation of what it does and the trust model: *the agent
+  runs in a panel from our site; it can run JavaScript on pages where you
+  click it; it asks before doing.*
+
+### 3.2 First-run moment (inside the iframe)
+- Onboarding screen before any chat: provider choice → API key (stored in
+  iframe-origin localStorage, shared across sites per D-001) → model
+  (default sensible). Skippable to defaults if we later support a proxy
+  (D-006 outcome may remove the key step entirely).
+- The panel header always shows **which site granted page access** (host
+  URL) — the user should never wonder where the agent's hands are.
+
+### 3.3 Daily-use moment (the panel)
+- Floating panel, bottom-right, ~380×520 (current bookmarklet geometry).
+  Fixed size in v1; resizable later if asked.
+- Chat stream with: streaming deltas, collapsed tool-activity lines
+  (`tool → run_js(...)`), a **confirmation dialog** showing the exact code
+  the agent wants to run (allow / allow-always / deny), stop button.
+- Status dot: idle / running / waiting-for-you.
+- Gear → settings: provider, model, key, clear conversation, about.
+- `?debug=1` on the iframe URL shows the raw event stream (dev aid, also
+  our E2E surface).
+
+### 3.4 What the agent is told about the page (context policy)
+- **Auto-injected every turn** (no tool round-trip): page URL, title,
+  current selection if any. Cheap, and makes "what's on this page" work
+  without the model asking.
+- **Via tools**: full DOM reads, `run_js`, clicks. Everything heavier is
+  a tool call, so it's visible to the user and confirmable.
+
+### 3.5 Built-in tools (D-015)
+- `page_info` (bookmarklet default) — URL, title, selection; `mode:"full"`
+  adds page text. Implemented by the bridge (iframe can't read parent DOM).
+- `run_js` (bookmarklet default, `requiresPermission: true`) — the generic
+  escape hatch; confirmation dialog shows the code.
+- `subagent` (runtime built-in, later phase) — delegation to a child
+  agent, taking cues from oi-kit's `subagent.rs` in aaif-goose/goose;
+  runs inside wasm, not on the page. Study the goose implementation in P1.
+
+### 3.6 Trust & safety presentation (non-negotiables)
+- Every `run_js`-class tool shows code + target site before execution.
+- "Allow always" is per-site, stored in iframe-origin localStorage.
+- Clear-conversation is one click in settings; data never leaves the
+  browser except provider API calls the user configured.
+
+---
+
+## Known risks (details in NOTES.md)
+1. Provider CORS — shapes P2 (D-006 open).
+2. API keys in browser context.
+3. Strict-CSP sites may block the eval-based bridge.
+4. No compaction on wasm32 (oi-kit-context-management).
+5. Shared-origin localStorage across sites = one conversation follows the
+   user everywhere; multi-tab sync is last-writer-wins in v1.
+6. The wasm build needs clang (zstd-sys, D-016); host dev does not.
+7. The hello-ack is not origin-checked (tools run on the sending page
+   anyway, so the exposure is a fake tool set, gated by confirm when the
+   tool says `requiresPermission`). Tighten before real deployment.

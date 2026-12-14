@@ -1,0 +1,30 @@
+[package]
+name = "agent-web-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal, opinionated in-browser agent runtime (oi-kit on wasm), driven from a bookmarklet iframe"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# default-features = false: no rustls-tls (native-only), matching durable-oi.
+oi-kit-agent = { workspace = true, default-features = false }
+oi-kit-provider-types = { workspace = true, default-features = false }
+rmcp = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde-wasm-bindgen = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = { workspace = true }
+web-sys = { workspace = true, features = ["Window", "MessageEvent", "Location"] }

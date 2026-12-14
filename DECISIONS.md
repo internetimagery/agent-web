@@ -1,0 +1,221 @@
+# DECISIONS — agent_web
+
+Decision log for future runs. Each entry is binding unless marked
+superseded; when a decision changes, add a new entry that supersedes the
+old one (don't rewrite history). Check this file against the code before
+assuming any contract.
+
+## D-001 — Same-origin iframe hosting (accepted)
+The bookmarklet opens an iframe whose document is served from **our**
+static host (`HOST/index.html`). Consequences:
+- The host page's JavaScript is never modified; all runtime code (wasm,
+  loader, UI) lives in the iframe.
+- The iframe has a stable origin regardless of the host site, so its
+  `localStorage` is **shared across every site** the bookmarklet is used
+  on (sessions, API key, settings live there).
+- The iframe talks to the host page only through the postMessage bridge
+  (D-004). It never touches the parent DOM directly.
+
+## D-002 — Minimal, opinionated API surface (accepted)
+The wasm crate exposes as little as possible. The complete surface:
+- `start({ onEvent }) -> Agent` — `onEvent` is the **only** configuration;
+  everything else (provider, model, persistence, tools) is opinionated
+  inside the crate.
+- `Agent.send(text) -> Promise` — runs one turn; promise resolves when the
+  turn ends (done, stopped, or errored).
+- `Agent.stop()` — cancels the running turn.
+No getters/setters, no session-id arguments, no per-call options. If a new
+capability doesn't fit these three, it goes through the event channel or a
+new decision entry first.
+
+## D-003 — Event contract (accepted, v0)
+All runtime → host communication is one channel: `onEvent(jsonString)`.
+Event types (JSON object with `type`):
+- `turn_started` — a turn began.
+- `delta` — streamed text fragment (`text`).
+- `message` — a complete assistant message (`text`).
+- `tool_call` — agent invoked a tool (`id`, `name`, `args`).
+- `tool_result` — tool finished (`id`, `ok`, `result`).
+- `usage` — token usage from the provider (`input`, `output`; later phases).
+- `turn_done` — turn ended normally.
+- `turn_error` — turn failed (`error`).
+Unknown event types must be ignored by consumers (forward compatible).
+The harness (`static/index.html`) is the reference consumer.
+
+## D-004 — Page tools run through the postMessage bridge (accepted)
+The agent executes JavaScript on the host page exclusively via:
+1. iframe → parent: `{ source: "agent-web", kind: "tool:exec", id, code }`
+2. parent → iframe: `{ source: "agent-web-page", kind: "tool:result", id, ok, result }`
+The parent-side listener is installed by the bookmarklet itself (it is the
+only code that runs in the host page) and validates `event.origin` against
+HOST. The iframe sends `{ kind: "hello" }` and waits for `hello-ack` before
+enabling tools. `run_js`-style tools require user confirmation in the UI
+before execution (P4). Known limitation: strict-CSP sites may block the
+eval-based bridge; that is accepted for v1.
+
+## D-005 — Session persistence: in-memory first, then iframe-origin storage (accepted)
+P1 uses an in-memory `SessionLoader`/`EffectHandler`. P3 moves it to
+localStorage/IndexedDB **in the iframe origin** (per D-001 this is shared
+across host sites). Sessions are keyed by conversation id; no server-side
+storage in v1.
+
+## D-006 — Provider strategy: TBD in P2 (open)
+Browser fetch means the provider must allow CORS. Candidates: Anthropic
+(with `anthropic-dangerous-direct-browser-access` header), OpenRouter, or a
+small proxy. Decide in P2 and record here with rationale.
+
+## D-007 — Dev/test serving (accepted)
+`scripts/serve.py` serves `static/` with `Access-Control-Allow-Origin: *`
+and no-store caching. Production hosting must also send permissive CORS on
+the wasm/glue files so the bookmarklet can fetch them cross-origin.
+## D-008 — Toolchain & build entry points (proposed)
+- `rust-toolchain.toml` pins the Rust version with
+  `targets = ["wasm32-unknown-unknown"]` (rustup auto-installs the target).
+- oi-kit crates and `wasm-bindgen` pinned to exact versions; bumps are
+  deliberate PRs only.
+- `Makefile` is the single entry point: `setup` / `build` / `serve` /
+  `dev` / `test` / `bookmarklet`.
+- `scripts/bootstrap.sh` is check-only: it verifies prerequisites and
+  prints the exact install commands; it never installs anything itself.
+
+## D-009 — Configuration lives in the UI, not the API (proposed; amends D-002; **amended by D-013**)
+The API stays at four members: `start({onEvent})`, `send`, `stop`,
+`reply(id, allow)`. Provider, model, API key, and conversation controls
+are configured through the iframe UI and persisted in the iframe-origin
+localStorage; the runtime reads settings at `start()`. Rationale: an
+opinionated system's API is for the page, and pages need to talk, not
+configure.
+
+## D-010 — Confirmation flow: `confirm` event + `reply()` (proposed; amends D-003)
+Tool approval reaches the user as event
+`{type:"confirm", id, name, args, prompt}` and is answered by calling
+`agent.reply(id, allow)`. "Allow always" is remembered per host site in
+iframe-origin localStorage. This keeps the single-event-channel rule: the
+runtime never blocks on a second channel, and the promise from `send()`
+still resolves only at turn end.
+
+## D-011 — Page context injection policy (proposed)
+Every turn auto-injects page URL, document title, and current selection
+into the system prompt (no tool round-trip). Everything heavier (DOM
+reads, `run_js`, clicks) goes through tools so it is visible and
+confirmable in the UI.
+
+## D-012 — index.html is the product panel (proposed)
+`static/index.html` is not just a test harness: it IS the user-facing
+panel (chat, confirmations, settings, onboarding). `?debug=1` appends a
+raw event-stream view for development and E2E checks.
+
+## D-013 — Startup config from the host (accepted; amends D-009)
+`start(options)` accepts:
+- `onEvent` (required) — the event channel.
+- `systemPrompt` (optional) — replaces the runtime's default system
+  prompt. Page-context injection (D-011) is still appended after it.
+- `tools` (optional) — array of tool definitions **as data**
+  (`{name, description, inputSchema}`); see D-015.
+- `config` (optional) — opinionated bag of keys (e.g. `model`, `baseUrl`);
+  unknown keys are ignored.
+The **API key deliberately does not go here**: the bookmarklet runs in
+page context, so a key passed at startup would be visible to the host
+page. Keys stay in the iframe-origin localStorage via the settings UI.
+D-009's "no configuration at startup" is superseded by this entry; its
+core principle (tiny API, opinionated core) stands.
+
+## D-014 — Build artifacts are committed to the repo (accepted)
+`static/pkg/` (wasm-pack output) is committed, not gitignored. The
+primary deployment is GitHub Pages serving the repo, so a bookmarklet
+user needs no toolchain and the deployed JS is exactly what is in git.
+Rules:
+- `make build` regenerates `static/pkg/`; the artifact is committed
+  alongside the source change that produced it.
+- Repo growth is accepted for v1 (wasm is ~1 MiB gzipped; one blob per
+  release-ish change).
+- Future alternative (not now): GitHub Actions builds and deploys Pages,
+  keeping artifacts out of git.
+
+## D-015 — Tool schema v1: data-only tools with source, hosts, permission (accepted; supersedes the D-015 proposal draft)
+Host-provided tools are pure JSON, serializable, no function handles
+(functions cannot cross postMessage). The bookmarklet provides the tool
+set and kicks off agentweb; agentweb owns the GUI, config, and API keys —
+the host never sees any of that, only the iframe and the tools it gave.
+
+Schema v1 (all fields JSON-serializable):
+
+```json
+{
+  "name": "jira_search",
+  "description": "Search Jira issues with JQL.",
+  "source": "const r = await fetch(`/rest/api/2/search?jql=${encodeURIComponent(args.jql)}`); return await (await r.json()).issues.map(i => i.key + ' ' + i.summary);",
+  "parameters": {
+    "jql": { "type": "string", "description": "JQL query", "required": true }
+  },
+  "hosts": ["*.atlassian.net"],
+  "requiresPermission": true,
+  "timeout": 30000
+}
+```
+
+Field rules:
+- `name` (required) — unique among all tools; `[a-zA-Z0-9_-]+`.
+- `description` (required) — what the model sees.
+- `source` (required) — JavaScript **async function body** that runs on
+  the host page. The bridge wraps it so `args` (the validated parameter
+  object) is in scope; the awaited completion value is the tool result.
+  The runtime holds the source (given at startup) so it can show it in
+  confirmation dialogs; invocation messages carry only
+  `{id, name, args}` — the host executes its own registered source.
+- `parameters` (optional) — simple typed map: name → `{type:
+  "string"|"number"|"boolean"|"object", description, required}`. The
+  runtime composes the model-facing JSON Schema from this and validates
+  args before dispatch (host args are trusted only after runtime
+  validation). Full JSON Schema is a possible later upgrade, not v1.
+- `hosts` (optional) — hostname globs (`*` wildcard, e.g.
+  `*.atlassian.net`); omitted/empty = all hosts. The runtime knows the
+  granting page's URL from the handshake and **hides non-matching tools
+  from the model entirely** (not just block at call time — saves tokens
+  and avoids tempting the model). A Jira tool simply does not exist on a
+  GitLab page.
+- `requiresPermission` (optional, default false) — explicit user
+  confirmation before each call, via the `confirm` event + `reply()`
+  (D-010). "Allow always" is remembered per (site, tool name) in
+  iframe-origin localStorage.
+- `timeout` (optional, default 30000 ms) — the bridge aborts and returns
+  an error result; a hung tool must not hang the turn.
+
+Built-in tools (not host-provided):
+- `page_info` — implemented by the bookmarklet bridge (the iframe cannot
+  read the parent DOM): mode `summary` (default: URL, title, selected
+  text, surrounding text of the selection) or `full` (full page text, on
+  request). Shipped as a default tool in the bookmarklet's set.
+- `run_js` — the generic escape hatch, also a bookmarklet default tool.
+- `subagent` — runtime built-in (delegation to a child agent, taking cues
+  from oi-kit's `subagent.rs` in aaif-goose/goose); runs inside wasm, not
+  on the page. Later phase; study the goose implementation first.
+- Name collisions: host tools may not shadow built-in names; a collision
+  is rejected at `start()` with an error event.
+
+Bridge protocol update: the handshake becomes
+`{source:"agent-web", kind:"hello", url, tools:[...]}` →
+`{source:"agent-web-page", kind:"hello-ack"}`, and tool invocation
+generalizes D-004's `tool:exec` to
+`{kind:"tool:call", id, name, args}` → `{kind:"tool:result", id, ok,
+result}`.
+
+---
+
+## D-016 — oi-kit pinned to 0.1.0-alpha.16 exactly (accepted)
+
+crates.io's latest oi-kit release is 0.1.0-alpha.16 (goose repo main is
+alpha.17, unreleased). durable-oi proves alpha.16 compiles to
+wasm32-unknown-unknown against unforked crates.io crates, so both
+oi-kit crates are pinned `=0.1.0-alpha.16` with `default-features =
+false` (no rustls-tls). Bumping is a deliberate act, re-running the
+wasm build probe.
+
+Known build constraint found during P1: `zstd-sys` (transitive, via
+oi-kit-provider-types) needs **clang** when targeting
+wasm32-unknown-unknown — cc-rs refuses other compilers for that target.
+Host-target `cargo check`/`cargo test` are unaffected. The wasm-pack
+build therefore requires `clang` + `llvm-ar` on the build machine
+(bootstrap.sh checks for both).
+
+Note: wasm-pack 0.15 renamed `--outdir` to `--out-dir` (Makefile fixed).
