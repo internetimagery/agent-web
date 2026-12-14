@@ -117,7 +117,11 @@ working local system (server + built wasm). No tribal knowledge.
 - `Makefile` at repo root (make is universal; no just dependency):
   - `make setup`   → `scripts/bootstrap.sh` (checks, prints exact install
     commands for anything missing — never auto-installs)
-  - `make build`   → wasm build → `static/pkg/`
+  - `make build`   → wasm build **in Docker** (`scripts/Dockerfile`, D-017)
+    → `static/pkg/`; no host toolchain needed. All build-time downloads
+    (rustup toolchain, cargo registry) go to `.docker-cache/` in the repo,
+    not the global cargo home. Runs as your uid.
+  - `make build-native` → same with the host toolchain (needs clang, D-016)
   - `make serve`   → `scripts/serve.py` on :8787
   - `make dev`     → serve + rebuild-on-change loop
   - `make test`    → cargo test (native) + wasm tests when toolchain present

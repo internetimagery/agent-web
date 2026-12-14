@@ -219,3 +219,25 @@ build therefore requires `clang` + `llvm-ar` on the build machine
 (bootstrap.sh checks for both).
 
 Note: wasm-pack 0.15 renamed `--outdir` to `--out-dir` (Makefile fixed).
+
+---
+
+## D-017 — wasm builds run in Docker by default (accepted)
+
+`make build` builds `scripts/Dockerfile` (rust:bookworm + clang/llvm +
+wasm-pack 0.15.1) and runs the build in a container mounted at /work.
+Rationale: turnkey builds from a fresh clone with zero host toolchain
+deps (Pillar 1); the image doubles as the CI environment in P5.
+
+Scratch-folder policy: the container runs as the invoking uid with
+`CARGO_HOME=/work/.docker-cache/cargo-home`, so everything the build
+downloads at runtime (rustup toolchain per rust-toolchain.toml, cargo
+registry index + crate sources) lands in the gitignored `.docker-cache/`
+inside the repo, never the user's global cargo home. The base image
+layers themselves live in Docker's own store and cannot be relocated
+without daemon-level config; `docker rmi agent-web-wasm-build` removes
+them.
+
+`make build-native` keeps the host-toolchain path (needs clang, D-016).
+bootstrap.sh now checks for docker (required) and treats clang/llvm-ar
+as optional notes.

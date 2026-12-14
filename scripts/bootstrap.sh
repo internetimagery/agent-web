@@ -30,19 +30,27 @@ else
     missing=1
 fi
 
-if command -v clang >/dev/null 2>&1; then
-    echo "ok:      clang"
+if command -v docker >/dev/null 2>&1; then
+    echo "ok:      docker (used by 'make build', D-017)"
 else
-    echo "MISSING: clang — needed for the transitive zstd-sys C dependency"
-    echo "         (e.g. apt install clang / brew install llvm; also need llvm-ar)"
+    echo "MISSING: docker — needed for 'make build' (the default wasm build)"
+    echo "         (e.g. sudo apt install docker.io; 'make build-native' and"
+    echo "          'make test' work without it)"
     missing=1
 fi
 
-if command -v llvm-ar >/dev/null 2>&1 || command -v llvm-ar-18 >/dev/null 2>&1; then
-    echo "ok:      llvm-ar"
+# clang/llvm-ar are only needed for `make build-native` (host toolchain);
+# the Docker build carries its own (D-016).
+if command -v clang >/dev/null 2>&1; then
+    echo "ok:      clang (build-native only)"
 else
-    echo "MISSING: llvm-ar — ship with clang/llvm toolchain"
-    missing=1
+    echo "note:    clang absent — fine if you build via Docker (make build)"
+fi
+
+if command -v llvm-ar >/dev/null 2>&1 || command -v llvm-ar-18 >/dev/null 2>&1; then
+    echo "ok:      llvm-ar (build-native only)"
+else
+    echo "note:    llvm-ar absent — fine if you build via Docker (make build)"
 fi
 
 if command -v python3 >/dev/null 2>&1; then

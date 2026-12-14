@@ -1,0 +1,6 @@
+# Keep the build context small: the repo mount carries what the build
+# needs; caches and artifacts are produced inside it, not sent in.
+target/
+.docker-cache/
+static/pkg/
+.git/
