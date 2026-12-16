@@ -3,22 +3,40 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>agent-web</title>
+<title>agent-web — install</title>
 <style>
-  :root { color-scheme: light dark; }
+  :root { color-scheme: light dark; --accent: #2563eb; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 15px/1.55 system-ui, sans-serif; display: flex; justify-content: center; }
-  main { max-width: 640px; padding: 40px 20px; }
-  h1 { font-size: 22px; margin: 0 0 4px; }
-  .sub { opacity: .65; margin: 0 0 28px; }
-  .card { border: 1px solid rgba(128,128,128,.3); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
-  .card h2 { font-size: 15px; margin: 0 0 8px; }
-  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  #bm { display: inline-block; padding: 8px 16px; border-radius: 8px; background: #2563eb; color: #fff; text-decoration: none; font-weight: 600; cursor: grab; }
+  main { max-width: 620px; padding: 48px 20px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .sub { opacity: .65; margin: 0 0 32px; }
+  .card { border: 1px solid rgba(128,128,128,.3); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; }
+  .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+  .steps li { counter-increment: step; display: flex; gap: 12px; margin-bottom: 14px; align-items: flex-start; }
+  .steps li:last-child { margin-bottom: 0; }
+  .steps li::before {
+    content: counter(step); flex: 0 0 22px; height: 22px; border-radius: 50%;
+    background: rgba(128,128,128,.25); font-size: 12px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; margin-top: 2px;
+  }
+  /* The bookmarklet, styled like a browser bookmark chip so it reads as
+     "drag me". */
+  #bm {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 8px 16px; border-radius: 8px; background: var(--accent);
+    color: #fff; text-decoration: none; font-weight: 600; cursor: grab;
+    box-shadow: 0 1px 3px rgba(0,0,0,.25); user-select: none;
+  }
+  #bm:active { cursor: grabbing; }
+  #bm::before { content: "★"; }
   button { padding: 8px 14px; border-radius: 8px; border: 0; background: rgba(128,128,128,.25); color: inherit; cursor: pointer; }
-  .hint { font-size: 12px; opacity: .65; margin-top: 8px; }
+  .hint { font-size: 12px; opacity: .65; margin-top: 12px; }
   code { font-family: ui-monospace, monospace; font-size: 12px; }
-  a.plain { color: #2563eb; }
+  a.plain { color: var(--accent); }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; font-size: 13px; opacity: .8; }
   ul { margin: 8px 0; padding-left: 20px; }
 </style>
 </head>
@@ -29,18 +47,26 @@
   activated on any website with a bookmarklet.</p>
 
   <div class="card">
-    <h2>Install the bookmarklet</h2>
-    <div class="row">
-      drag&nbsp;<a id="bm" href="#" title="drag me to your bookmarks bar">agent-web</a>
-      to your bookmarks bar, or
-      <button id="copybm" type="button">copy bookmarklet code</button>
-    </div>
+    <h2>Install</h2>
+    <ol class="steps">
+      <li>
+        <span>
+          Drag this button to your bookmarks bar:
+          <br><br>
+          <a id="bm" href="#" title="drag me to your bookmarks bar">agent-web</a>
+        </span>
+      </li>
+      <li>Navigate to any website.</li>
+      <li>Click the <strong>agent-web</strong> bookmark. The agent opens in a panel —
+        it can see the page and use its tools, with your permission.</li>
+    </ol>
     <div class="hint">
-      The link is generated for <code id="bm-host"></code> — the origin this page is served from.
-      Dragging works in Firefox and Chrome. If you paste instead: Firefox strips
-      <code>javascript:</code> from the bookmarks bar and address bar by design — paste the copied
-      code into the <em>Address</em> field of a new bookmark instead: Ctrl+Shift+O (Library) →
-      right-click in the left panel → New Bookmark.
+      The bookmarklet is generated for <code id="bm-host"></code>, the origin this page is
+      served from. Dragging works in Firefox and Chrome. If you paste instead: Firefox strips
+      <code>javascript:</code> from the bookmarks bar and address bar by design — paste the
+      copied code into the <em>Address</em> field of a new bookmark instead: Ctrl+Shift+O
+      (Library) → right-click in the left panel → New Bookmark.
+      <button id="copybm" type="button" style="margin-left:6px">copy bookmarklet code</button>
     </div>
   </div>
 
@@ -56,11 +82,13 @@
       <li>All agent-web iframes share one origin, so settings and conversation storage follow
         you from site to site.</li>
     </ul>
-    <div class="hint">
-      This build runs a scripted <strong>fake model</strong> — no network, no API key.
-      Try sending <code>[[page_info {}]]</code> to see a tool call.
-      <a class="plain" href="app.html">Open the agent directly (standalone test)</a>.
-    </div>
+    <details>
+      <summary>This build runs a scripted fake model</summary>
+      <div class="hint" style="margin-top:8px">
+        No network, no API key. Try sending <code>[[page_info {}]]</code> to see a tool call.
+        <a class="plain" href="app.html">Open the agent directly (standalone test)</a>.
+      </div>
+    </details>
   </div>
 </main>
 

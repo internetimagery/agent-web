@@ -60,6 +60,9 @@ export async function start({ onEvent }) {
   await ready;
   if (agent) agent.stop();
   const page = await handshake();
+  // Let the UI show where the agent is running (host page or standalone)
+  // without widening the wasm API: detail = { url, tools } | null.
+  window.dispatchEvent(new CustomEvent("agent-web:connected", { detail: page }));
   agent = wasmStart({
     onEvent,
     pageUrl: page ? page.url : undefined,
