@@ -567,19 +567,35 @@ pub struct ShellSession {
 }
 
 impl ShellSession {
-    pub fn new() -> Self {
+    /// Build a session. Returns `Err` with a human-readable reason on
+    /// failure — never panics, so a broken shell surfaces as an error
+    /// message in the UI instead of a message-less wasm trap.
+    pub fn new() -> Result<Self, String> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("tokio current-thread runtime");
+            .map_err(|e| format!("tokio runtime build failed: {e}"))?;
         let vfs = Arc::new(Mutex::new(load_vfs()));
+        // brush's Shell::new() falls back to std::env::current_dir() when no
+        // working dir is given, which fails on wasm32-unknown-unknown (the
+        // "unreachable executed" trap). Seed it explicitly on wasm; the
+        // builtins drive the VFS cwd, not brush's, so the value only needs
+        // to exist. The builder is type-state (bon), so the two chains are
+        // duplicated rather than conditionally extended.
+        #[cfg(target_arch = "wasm32")]
+        let builder = Shell::builder()
+            // brush would read profile/rc from std::fs; on wasm
+            // there is no filesystem to read (D-027).
+            .profile(ProfileLoadBehavior::Skip)
+            .rc(RcLoadBehavior::Skip)
+            .working_dir(std::path::PathBuf::from("/"));
+        #[cfg(not(target_arch = "wasm32"))]
+        let builder = Shell::builder()
+            .profile(ProfileLoadBehavior::Skip)
+            .rc(RcLoadBehavior::Skip);
         let shell = rt
             .block_on(async {
-                Shell::builder()
-                    // brush would read profile/rc from std::fs; on wasm
-                    // there is no filesystem to read (D-027).
-                    .profile(ProfileLoadBehavior::Skip)
-                    .rc(RcLoadBehavior::Skip)
+                builder
                     .builtin("echo", Registration::of::<Echo>())
                     .builtin("pwd", Registration::of::<Pwd>())
                     .builtin("cd", Registration::of::<Cd>())
@@ -594,8 +610,8 @@ impl ShellSession {
                     .build()
                     .await
             })
-            .expect("brush shell builds with empty profile/rc");
-        Self { shell: Mutex::new(shell), vfs, rt, busy: AtomicBool::new(false) }
+            .map_err(|e| format!("brush shell build failed: {e}"))?;
+        Ok(Self { shell: Mutex::new(shell), vfs, rt, busy: AtomicBool::new(false) })
     }
 
     /// The session's filesystem (used by host tests; not called on wasm).
@@ -728,7 +744,7 @@ mod tests {
     use super::*;
 
     fn session() -> ShellSession {
-        ShellSession::new()
+        ShellSession::new().expect("shell session builds")
     }
 
     #[test]

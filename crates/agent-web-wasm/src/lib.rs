@@ -379,6 +379,11 @@ fn opt_tools(options: &JsValue) -> Result<Vec<ToolDef>, JsValue> {
 /// - `pageUrl` (optional): the host page URL, for tool `hosts` filtering.
 #[wasm_bindgen]
 pub fn start(options: JsValue) -> Result<Agent, JsValue> {
+    // Surface real panic messages in the browser console. Without a hook,
+    // wasm panics trap as the message-less "unreachable executed".
+    #[cfg(target_arch = "wasm32")]
+    install_panic_hook();
+
     let on_event = js_sys::Reflect::get(&options, &JsValue::from_str("onEvent"))
         .map_err(|e| JsValue::from_str(&format!("reflect error: {e:?}")))?;
     let on_event = on_event
@@ -423,11 +428,32 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
             bridge,
             approvals: Arc::new(Approvals::new()),
             model: model_config(&config),
-            shell: Arc::new(ShellSession::new()),
+            shell: Arc::new(ShellSession::new().map_err(|e| JsValue::from_str(&e))?),
             busy: Mutex::new(false),
             cancel: Mutex::new(None),
         }),
     })
+}
+
+/// Route Rust panics to the browser console (wasm only). The default
+/// wasm32-unknown-unknown panic behaviour traps with no output, which
+/// makes every panic look like "unreachable executed" in the JS layer.
+#[cfg(target_arch = "wasm32")]
+fn install_panic_hook() {
+    use std::panic::{set_hook, PanicHookInfo};
+    set_hook(Box::new(|info: &PanicHookInfo| {
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic payload".to_owned());
+        let at = info
+            .location()
+            .map(|l| format!(" at {}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        web_sys::console::error_1(&JsValue::from_str(&format!("panic: {msg}{at}")));
+    }));
 }
 
 #[cfg(test)]
@@ -450,7 +476,7 @@ mod tests {
             bridge: Arc::new(Bridge::new()),
             approvals: Arc::new(Approvals::new()),
             model: model_config(&None),
-            shell: Arc::new(ShellSession::new()),
+            shell: Arc::new(ShellSession::new().expect("shell session builds")),
             busy: Mutex::new(false),
             cancel: Mutex::new(None),
         });
