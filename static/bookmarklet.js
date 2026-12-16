@@ -200,7 +200,7 @@ const DEFAULT_TOOLS = [
   frame.style.cssText =
     "position:fixed;bottom:12px;right:12px;width:380px;height:520px;" +
     "z-index:2147483647;border:1px solid #888;border-radius:12px;" +
-    "box-shadow:0 8px 32px rgba(0,0,0,.35);background:#fff;";
+    "box-shadow:0 8px 32px rgba(0,0,0,.35);background:transparent;";
   document.body.appendChild(frame);
   frame.focus();
 

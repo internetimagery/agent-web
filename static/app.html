@@ -10,6 +10,9 @@
   body {
     margin: 0; font: 14px/1.45 system-ui, sans-serif;
     display: flex; flex-direction: column; height: 100vh;
+    /* Canvas follows color-scheme (light/dark) so the panel never
+       flashes white on dark host pages before the app paints. */
+    background: Canvas;
   }
   header {
     padding: 8px 12px; font-weight: 600; border-bottom: 1px solid rgba(128,128,128,.3);
