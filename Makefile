@@ -1,11 +1,13 @@
 # agent_web — single entry point (D-008). Run `make setup` first.
 
 PORT ?= 8787
+HTTPS_PORT ?= 8443
 PKG_DIR := $(CURDIR)/static/pkg
 DOCKER_IMAGE ?= agent-web-wasm-build
 CACHE_DIR := $(CURDIR)/.docker-cache
+CERT_DIR := $(CACHE_DIR)/certs
 
-.PHONY: setup build build-native image serve dev test bookmarklet clean
+.PHONY: setup build build-native image serve serve-https dev test bookmarklet clean
 
 setup:
 	@scripts/bootstrap.sh
@@ -31,6 +33,14 @@ build-native:
 ## Serve static/ locally with CORS.
 serve:
 	python3 scripts/serve.py --port $(PORT)
+
+## HTTPS variant (self-signed dev cert in .docker-cache/certs/, repo-local).
+## Needed to test embedding from real https:// sites (mixed-content rules
+## block http iframes there). Accept the cert warning once by visiting
+## https://localhost:$(HTTPS_PORT)/ directly before testing.
+serve-https:
+	@scripts/make-cert.sh
+	python3 scripts/serve.py --port $(HTTPS_PORT) --tls-cert $(CERT_DIR)/cert.pem --tls-key $(CERT_DIR)/key.pem
 
 ## Serve + reminder to rebuild in another shell after `make build`.
 dev: serve
