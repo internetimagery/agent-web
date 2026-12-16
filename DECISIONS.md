@@ -258,3 +258,23 @@ dependency. If a future oi-kit release fixes this upstream, drop the dep.
 
 Also: wasm-pack writes `static/pkg/.gitignore` containing `*`; we delete
 it after each build because D-014 commits the artifacts.
+
+## D-019 — browser test suite deferred; Docker stays build-only (accepted)
+
+The Playwright headless-browser harness (Dockerfile.test, tests/bridge.test.mjs,
+make test-browser) was built and saved (commit 955aa67) but removed from the
+active tree. Reasons: (1) playwright 1.49's headless launch wants
+chromium_headless_shell-1148, which `playwright install chromium` does not
+fetch (needs `install chromium --with-deps` / separate shell download);
+(2) the CDN download step stalled repeatedly with no timeout; (3) the host
+root disk was at ~100%, making large downloads unreliable.
+
+Decision: ship the MVP without automated host-side tests. Docker is used
+only for the wasm build (D-017). The harness lives in git history at 955aa67
+and can be restored with `git checkout 955aa67 -- tests scripts/Dockerfile.test`
+plus the Makefile targets. static/test-host.html (deterministic fixture page)
+is kept for manual bookmarklet testing.
+
+Operational note: never run make targets with sudo — the containers run as
+the invoking uid by design; under sudo they run as root and leave
+root-owned files in .docker-cache/.

@@ -4,9 +4,8 @@ PORT ?= 8787
 PKG_DIR := $(CURDIR)/static/pkg
 DOCKER_IMAGE ?= agent-web-wasm-build
 CACHE_DIR := $(CURDIR)/.docker-cache
-TEST_IMAGE ?= agent-web-browser-test
 
-.PHONY: setup build build-native image serve dev test bookmarklet clean image-test test-browser
+.PHONY: setup build build-native image serve dev test bookmarklet clean
 
 setup:
 	@scripts/bootstrap.sh
@@ -24,31 +23,6 @@ build: image
 		$(DOCKER_IMAGE) \
 		wasm-pack build crates/agent-web-wasm --target web --release --out-dir /work/static/pkg
 
-## Build the image used by `make build` (cached; rebuild only on
-## scripts/Dockerfile changes).
-image:
-	docker build -q -t $(DOCKER_IMAGE) -f scripts/Dockerfile .
-
-## Headless-browser tests (Playwright + chromium, D-017 pattern). The image
-## holds the runtime only; npm packages and the browser binary download at
-## run time into .docker-cache/ (npm cache + PLAYWRIGHT_BROWSERS_PATH), so
-## nothing lands outside the repo's gitignored scratch areas. Runs as your
-## uid, repo bind-mounted at /work.
-test-browser: image-test
-	docker run --rm \
-		--user $$(id -u):$$(id -g) \
-		-e HOME=/work/.docker-cache/home \
-		-e TMPDIR=/work/.docker-cache/tmp \
-		-e npm_config_cache=/work/.docker-cache/npm \
-		-e PLAYWRIGHT_BROWSERS_PATH=/work/.docker-cache/playwright \
-		-v $(CURDIR):/work -w /work \
-		$(TEST_IMAGE) \
-		sh -c 'mkdir -p .docker-cache/home .docker-cache/tmp && cd tests && npm install --no-audit --no-fund && (ls ../.docker-cache/playwright/chromium-*/INSTALLATION_COMPLETE >/dev/null 2>&1 || npx playwright install chromium) && cd .. && node tests/bridge.test.mjs'
-
-## Build the image used by `make test-browser` (cached; rebuild only on
-## scripts/Dockerfile.test changes).
-image-test:
-	docker build -q -t $(TEST_IMAGE) -f scripts/Dockerfile.test .
 
 ## Same as `build`, but with the host toolchain (needs clang — D-016).
 build-native:
