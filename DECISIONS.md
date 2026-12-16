@@ -445,20 +445,30 @@ Still one event channel (D-003 amended): **every event gains a
 - `agent-web:conv:<id>` — `{id, title, hostUrl, createdAt, updatedAt,
   messages[]}`, capped at 200 messages (oldest trimmed). localStorage
   is ~5 MB; these caps keep it honest.
-- `agent-web:lock:<id>` — `{tab, at, hostUrl}`: which tab is running
-  this conversation. Written when a turn starts, heartbeated every ~5 s
-  while running, deleted at turn end / `pagehide`.
+- **Per-message origin metadata**: every message carries
+  `{origin, at}` — the page origin it ran on (`https://meshllm.cloud`,
+  …, or `standalone`). The conversation view groups consecutive
+  messages by origin and renders a subtle divider where the origin
+  changes ("— continued from github.com —"), so a chat that spans
+  pages reads honestly inline instead of relying on a conversation-level
+  badge. `hostUrl` stays as "opened on" reference metadata.
+- **Lockfile**: `agent-web:lock:<id>` — *presence means busy*. Written
+  when a turn starts (`{tab, at, hostUrl}`), heartbeated every ~5 s,
+  deleted at turn end / `pagehide`. **All** readers — other tabs via
+  `storage` events, and the *same* tab's own UI and send path — derive
+  busy state from the lockfile, not from in-memory flags, so a reloaded
+  panel or a second view stays consistent. Stale after ~15 s without a
+  heartbeat = the crash backstop (a crashed tab's lockfile is ignored).
 - Titles: auto-set from the first user message (~40 chars) unless given.
 
 ### Cross-tab: running = locked = visible
 
 localStorage is shared across same-origin tabs and fires `storage`
 events in the *other* tabs — that's the sync mechanism, no server.
-A conversation with a live lock shows as **running in another tab**
-everywhere: spinner in the list, send disabled, `conv.send()` rejects
-with a `locked` error. Locks are considered **stale after ~15 s**
-without a heartbeat (crash backstop; the `pagehide` cleanup is the
-happy path). Tab identity = random per-tab id.
+A conversation whose lockfile is live shows as **busy** everywhere:
+spinner in the list, send disabled, `conv.send()` rejects with a
+`locked` error (which tab it's running in is in the lockfile). Tab
+identity = random per-tab id.
 
 ### Cross-page continuation is a feature (not blocked)
 
@@ -471,9 +481,9 @@ the history travels, the capabilities are local. A conversation opened
 standalone gains page tools once continued from a page; a page-created
 one keeps working from any page (missing tools simply aren't offered —
 per-conversation toggles from D-023 intersect with the current page's
-tool set). The panel shows where a conversation was opened vs where it
-is running, so surprises stay visible. The per-conversation *lock*
-(running elsewhere) still applies across tabs regardless of host.
+tool set). The origin dividers (above) make the page changes visible
+inline; the lockfile shows where a conversation is running. The
+per-conversation *lock* still applies across tabs regardless of host.
 
 ### Unload guard
 

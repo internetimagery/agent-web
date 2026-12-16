@@ -335,10 +335,12 @@ The user's journey is three moments; design each one.
   One event channel, every event carries a `conversation` id.
 - Store: `agent-web:index` + `agent-web:conv:<id>` in iframe-origin
   localStorage (caps: 50 conversations / 200 messages); auto-titles.
-- **Running = locked**: `agent-web:lock:<id>` with ~5 s heartbeat,
-  `storage`-event sync across tabs; a running conversation shows as
-  "running in another tab" and send is refused elsewhere; stale after
-  ~15 s (crash backstop).
+  **Every message carries `{origin, at}`** — the view groups by origin
+  and draws a divider ("continued from github.com") where it changes.
+- **Running = lockfile**: `agent-web:lock:<id>`, *presence = busy*,
+  ~5 s heartbeat, `storage`-event sync; all readers (other tabs *and*
+  the same tab's UI/send path) derive busy state from the lockfile,
+  not in-memory flags; stale after ~15 s (crash backstop).
 - **Cross-page continuation is a feature**: `hostUrl` is reference
   metadata, not a binding — any tab may continue a conversation, and
   the tools offered are the *current* page's (credentials + tools
