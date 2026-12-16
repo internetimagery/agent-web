@@ -19,11 +19,12 @@ The plan has three pillars. Each phase below maps to a pillar.
 │   page's own JS (we never touch it)                                                           │
 │                                                                                               │
 │   bookmarklet bridge  ◄──────── postMessage ────────►  ┌─────────────────────────────────┐   │
-│   · answers `hello` with                          D-015 │  IFRAME — OUR origin (Pages)    │   │
+│   · answers `hello` with                          D-015 │  FRAME — OUR origin (Pages)     │   │
 │     { url, tools }                                protocol │  ┌───────────────────────────┐ │   │
 │   · runs tool `source` on the page                │     │  │ static/                 │ │   │
-│     (page_info, run_js, host tools)               │     │  │  index.html  (panel/GUI) │ │   │
-│   · enforces tool timeout (30s default)           │     │  │  agent-web.js (handshake)│ │   │
+│     (page_info, run_js, host tools)               │     │  │  index.html (installer)  │ │   │
+│   · enforces tool timeout (30s default)           │     │  │  app.html   (panel/GUI)  │ │   │
+│                                                      │     │  │  agent-web.js (handshake)│ │   │
 │                                                      │     │  ├───────────────────────────┤ │   │
 │                                                      │     │  │ wasm (agent-web-wasm)   │ │   │
 │                                                      │     │  │  oi-kit StateMachine     │ │   │
@@ -38,6 +39,11 @@ The plan has three pillars. Each phase below maps to a pillar.
 The host page only ever runs the tiny bridge. The runtime, GUI, config,
 and keys all live on our origin, where localStorage is shared by every
 site that opens the bookmarklet.
+
+The frame is an **iframe** on CSP-friendly sites; on sites whose
+`frame-src` CSP blocks it (e.g. github.com), the bookmarklet falls back
+to a **popup window** (D-020). Same protocol either way: the peer is
+`window.parent` when framed, `window.opener` when popped up.
 
 ### One turn (what `agent.send(text)` does)
 
@@ -94,6 +100,9 @@ on the single `onEvent` channel (D-003).
 
 Functions cannot cross postMessage, so tools are pure JSON data (D-015);
 only `{id, name, args}` travel to the page, and the page keeps the source.
+The peer for both directions is `window.parent` (iframe) or
+`window.opener` (popup, D-020); the bridge replies via `event.source`,
+so it never needs to know which mode it is in.
 
 ---
 
@@ -123,6 +132,9 @@ working local system (server + built wasm). No tribal knowledge.
     not the global cargo home. Runs as your uid.
   - `make build-native` → same with the host toolchain (needs clang, D-016)
   - `make serve`   → `scripts/serve.py` on :8787
+  - `make serve-https` → same on :8443 with a self-signed localhost cert
+    (`.docker-cache/certs/`, stdlib ssl only; D-020) — needed because
+    https host pages block http iframes as mixed content
   - `make dev`     → serve + rebuild-on-change loop
   - `make test`    → cargo test (native) + wasm tests when toolchain present
   - `make bookmarklet` → minify `static/bookmarklet.js` → printable
@@ -150,7 +162,10 @@ working local system (server + built wasm). No tribal knowledge.
 - Native `cargo test` for pure logic (event serialization, settings
   parsing) — no wasm toolchain needed.
 - `wasm-bindgen-test` for wasm-specific behavior (JS interop, timers).
-- `static/index.html` harness doubles as the manual E2E surface.
+- Manual E2E surface: `static/app.html` (the panel) driven from
+  `static/test-host.html` (deterministic fixture host) via the
+  bookmarklet, or directly from a real site. Automated host-side tests
+  are deferred (D-019; Playwright harness recoverable from git 955aa67).
 
 ---
 
@@ -225,8 +240,11 @@ crates/agent-web-wasm/src/
   *(Pillar 1+2)* — **first pass done**: real StateMachine over an
   in-memory store, scripted fake provider, host-tool dispatch over the
   bridge (incl. confirm + reply), handshake in agent-web.js, 5 passing
-  tests incl. two end-to-end turns. **Blocked only on clang** for the
-  wasm-pack build (zstd-sys needs it; see Known risks / D-016).
+  tests incl. two end-to-end turns. The wasm-pack build is **done**:
+  `make build` runs in Docker (D-017), which supplies clang for the
+  zstd-sys constraint (D-016/D-018); artifacts committed per D-014.
+  **P1 complete** (2026-12-16), validated end-to-end in a real browser
+  on github.com and meshllm.cloud (iframe + popup modes).
 - **P2** real provider + streaming deltas/usage. *(Pillar 2)*
 - **P3** localStorage/IndexedDB persistence + settings UI wiring. *(Pillar 2+3)*
 - **P4** page tools polish (allow-always per site), subagent. *(Pillar 2+3)*
@@ -238,32 +256,37 @@ crates/agent-web-wasm/src/
 
 The user's journey is three moments; design each one.
 
-### 3.1 Install moment (first time)
-- A landing page (our hosted `static/index.html` opened directly, or a
-  small `install.html`) with one giant draggable link: **"⤓ Drag me to
-  your bookmarks bar"**. Classic bookmarklet-install pattern.
+### 3.1 Install moment (first time) — DONE (index.html)
+- `static/index.html` is the welcome/install page (split from the panel,
+  D-021): numbered steps, a big draggable **🕷️ agent-web** chip built
+  dynamically from `bookmarklet.js` with HOST rewritten to the serving
+  origin, copy-to-clipboard fallback, and paste-into-bookmark
+  instructions (Firefox strips `javascript:` from the bar by design).
 - One-sentence explanation of what it does and the trust model: *the agent
   runs in a panel from our site; it can run JavaScript on pages where you
   click it; it asks before doing.*
 
-### 3.2 First-run moment (inside the iframe)
-- Onboarding screen before any chat: provider choice → API key (stored in
-  iframe-origin localStorage, shared across sites per D-001) → model
-  (default sensible). Skippable to defaults if we later support a proxy
-  (D-006 outcome may remove the key step entirely).
-- The panel header always shows **which site granted page access** (host
-  URL) — the user should never wonder where the agent's hands are.
+### 3.2 First-run moment (inside the panel)
+- DONE: the panel header always shows **which site granted page access** —
+  a context badge with the host's hostname (`meshllm.cloud`,
+  `github.com`, …), set from the eager handshake; `standalone` when
+  opened directly, `connecting…` until the handshake lands (D-020).
+- REMAINING (P2/P3): onboarding screen before any chat: provider choice →
+  API key (stored in iframe-origin localStorage, shared across sites per
+  D-001) → model (default sensible). Skippable to defaults if we later
+  support a proxy (D-006 outcome may remove the key step entirely).
+  Currently the fake model needs no onboarding at all.
 
 ### 3.3 Daily-use moment (the panel)
-- Floating panel, bottom-right, ~380×520 (current bookmarklet geometry).
-  Fixed size in v1; resizable later if asked.
-- Chat stream with: streaming deltas, collapsed tool-activity lines
-  (`tool → run_js(...)`), a **confirmation dialog** showing the exact code
-  the agent wants to run (allow / allow-always / deny), stop button.
-- Status dot: idle / running / waiting-for-you.
-- Gear → settings: provider, model, key, clear conversation, about.
-- `?debug=1` on the iframe URL shows the raw event stream (dev aid, also
-  our E2E surface).
+- DONE: floating panel, bottom-right, 380×520 (fixed in v1; resizable
+  later if asked). Chat stream with deltas, tool-activity lines
+  (`tool → run_js(...)`), **confirmation dialog** with allow/deny
+  (allow-always is P4), stop button, empty-state hint.
+- DONE: status dot — grey idle / pulsing amber thinking.
+- DONE (UX): app body uses `background: Canvas` and the frame is
+  transparent, so dark host pages get no white flash (0ecfd6f).
+- REMAINING: gear → settings (provider, model, key, clear conversation,
+  about) — P3; `?debug=1` raw event stream — dev aid, not built.
 
 ### 3.4 What the agent is told about the page (context policy)
 - **Auto-injected every turn** (no tool round-trip): page URL, title,
@@ -292,7 +315,10 @@ The user's journey is three moments; design each one.
 ## Known risks (details in NOTES.md)
 1. Provider CORS — shapes P2 (D-006 open).
 2. API keys in browser context.
-3. Strict-CSP sites may block the eval-based bridge.
+3. Strict-CSP sites: `frame-src` blocks are handled (popup fallback,
+   D-020), but `script-src` may still block the eval-based tool bridge
+   (`new Function`) — unverified on github.com; tool errors would surface
+   in the chat as `tool ← error: …`.
 4. No compaction on wasm32 (oi-kit-context-management).
 5. Shared-origin localStorage across sites = one conversation follows the
    user everywhere; multi-tab sync is last-writer-wins in v1.
@@ -300,3 +326,7 @@ The user's journey is three moments; design each one.
 7. The hello-ack is not origin-checked (tools run on the sending page
    anyway, so the exposure is a fake tool set, gated by confirm when the
    tool says `requiresPermission`). Tighten before real deployment.
+8. Firefox asks "wants to access other apps and services on this
+   device" (Local Network Access) when a **public** host page loads the
+   agent from **localhost** — dev-only artifact; disappears in
+   production. Use test-host.html (localhost→localhost) to avoid it.

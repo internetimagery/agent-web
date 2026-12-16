@@ -68,7 +68,7 @@ small proxy. Decide in P2 and record here with rationale.
 `scripts/serve.py` serves `static/` with `Access-Control-Allow-Origin: *`
 and no-store caching. Production hosting must also send permissive CORS on
 the wasm/glue files so the bookmarklet can fetch them cross-origin.
-## D-008 — Toolchain & build entry points (proposed)
+## D-008 — Toolchain & build entry points (accepted)
 - `rust-toolchain.toml` pins the Rust version with
   `targets = ["wasm32-unknown-unknown"]` (rustup auto-installs the target).
 - oi-kit crates and `wasm-bindgen` pinned to exact versions; bumps are
@@ -86,7 +86,7 @@ localStorage; the runtime reads settings at `start()`. Rationale: an
 opinionated system's API is for the page, and pages need to talk, not
 configure.
 
-## D-010 — Confirmation flow: `confirm` event + `reply()` (proposed; amends D-003)
+## D-010 — Confirmation flow: `confirm` event + `reply()` (accepted; amends D-003)
 Tool approval reaches the user as event
 `{type:"confirm", id, name, args, prompt}` and is answered by calling
 `agent.reply(id, allow)`. "Allow always" is remembered per host site in
@@ -94,13 +94,17 @@ iframe-origin localStorage. This keeps the single-event-channel rule: the
 runtime never blocks on a second channel, and the promise from `send()`
 still resolves only at turn end.
 
-## D-011 — Page context injection policy (proposed)
+## D-011 — Page context injection policy (proposed; partial)
+Status: `pageUrl` is passed to `start()` and used for tool `hosts`
+filtering; automatic URL/title/selection injection into the system
+prompt is NOT implemented (selection/title would need the page_info
+tool or a handshake extension).
 Every turn auto-injects page URL, document title, and current selection
 into the system prompt (no tool round-trip). Everything heavier (DOM
 reads, `run_js`, clicks) goes through tools so it is visible and
 confirmable in the UI.
 
-## D-012 — index.html is the product panel (proposed)
+## D-012 — index.html is the product panel (proposed; **superseded by D-021**)
 `static/index.html` is not just a test harness: it IS the user-facing
 panel (chat, confirmations, settings, onboarding). `?debug=1` appends a
 raw event-stream view for development and E2E checks.
@@ -310,3 +314,25 @@ page's CSP up front (response headers are not exposed to JS; only
 post-hoc. Popup mode runs page tools exactly like iframe mode: the
 bridge is origin-based and replies via `event.source`, and the app
 reaches the page through `window.opener`.
+
+## D-021 — Page split: index.html is the installer, app.html is the panel (accepted; supersedes D-012; amends D-001/D-003)
+
+After MVP feedback ("the agent should be different from the bookmarklet
+welcome page"), the single page was split (c791936) and then UX-polished
+(19f0531, 0ecfd6f):
+
+- `static/index.html` — welcome/install page only: numbered steps,
+  draggable 🕷️ agent-web chip (bookmarklet built dynamically with HOST
+  rewritten to the serving origin), copy fallback, paste instructions.
+- `static/app.html` — the agent panel: this is the bookmarklet's frame
+  target (D-001's iframe now loads `HOST/app.html`, not `HOST/index.html`)
+  and the reference consumer for the event contract (D-003). It shows a
+  context badge (host hostname from the handshake / `standalone` /
+  `connecting…`), a turn status dot, and an empty-state hint.
+- `static/agent-web.js` handshakes **eagerly** at module load (memoized;
+  `start()` awaits the same promise) and dispatches
+  `agent-web:connected` when framed — the bookmarklet uses the hello to
+  detect CSP-blocked iframes (D-020) and the badge needs no first message.
+
+D-012's "index.html is the product panel" and its `?debug=1` idea are
+superseded; the debug view, if ever built, belongs to app.html.
