@@ -379,11 +379,6 @@ fn opt_tools(options: &JsValue) -> Result<Vec<ToolDef>, JsValue> {
 /// - `pageUrl` (optional): the host page URL, for tool `hosts` filtering.
 #[wasm_bindgen]
 pub fn start(options: JsValue) -> Result<Agent, JsValue> {
-    // Surface real panic messages in the browser console. Without a hook,
-    // wasm panics trap as the message-less "unreachable executed".
-    #[cfg(target_arch = "wasm32")]
-    install_panic_hook();
-
     let on_event = js_sys::Reflect::get(&options, &JsValue::from_str("onEvent"))
         .map_err(|e| JsValue::from_str(&format!("reflect error: {e:?}")))?;
     let on_event = on_event
@@ -435,11 +430,19 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
     })
 }
 
-/// Route Rust panics to the browser console (wasm only). The default
+/// Route Rust panics to the browser console. The default
 /// wasm32-unknown-unknown panic behaviour traps with no output, which
 /// makes every panic look like "unreachable executed" in the JS layer.
+///
+/// Installed via `#[wasm_bindgen(start)]` so it runs exactly once at
+/// module instantiation — before any of our code, and never from inside
+/// a function that could itself be running during a panic (calling
+/// `set_hook` from a panicking thread panics with "cannot modify the
+/// panic hook from a panicking thread", which once masked the real
+/// message behind a second trap).
 #[cfg(target_arch = "wasm32")]
-fn install_panic_hook() {
+#[wasm_bindgen(start)]
+pub fn install_panic_hook() {
     use std::panic::{set_hook, PanicHookInfo};
     set_hook(Box::new(|info: &PanicHookInfo| {
         let msg = info

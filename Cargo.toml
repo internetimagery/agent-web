@@ -2,6 +2,13 @@
 members = ["crates/agent-web-wasm"]
 resolver = "2"
 
+# Locally patched brush-core (D-028): upstream 0.6.0 panics on
+# wasm32-unknown-unknown because std::time is unimplemented there.
+# See vendor/brush-core/PATCH.md for the four-site patch and refresh
+# procedure. Native builds are unaffected (patches are cfg-gated).
+[patch.crates-io]
+brush-core = { path = "vendor/brush-core" }
+
 [workspace.dependencies]
 # oi-kit, pinned exactly: crates.io latest (repo main is alpha.17, unreleased).
 # durable-oi proves alpha.16 compiles to wasm32-unknown-unknown unforked.

@@ -572,7 +572,14 @@ impl ShellSession {
     /// message in the UI instead of a message-less wasm trap.
     pub fn new() -> Result<Self, String> {
         let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
+            // NOT enable_all(): the time driver builds a TimeSource from
+            // std::time::Instant::now(), which panics on
+            // wasm32-unknown-unknown (oi-kit unifies tokio's "time"
+            // feature into the build). We need no timers — brush drives
+            // everything through builtins and spawned tasks. IO is a
+            // no-op stub on wasm and a real driver on native, so
+            // enable_io() is safe on both (D-028).
+            .enable_io()
             .build()
             .map_err(|e| format!("tokio runtime build failed: {e}"))?;
         let vfs = Arc::new(Mutex::new(load_vfs()));
@@ -588,7 +595,13 @@ impl ShellSession {
             // there is no filesystem to read (D-027).
             .profile(ProfileLoadBehavior::Skip)
             .rc(RcLoadBehavior::Skip)
-            .working_dir(std::path::PathBuf::from("/"));
+            .working_dir(std::path::PathBuf::from("/"))
+            // brush's wasm env layer (sys/wasm/env.rs) calls
+            // std::env::vars(), which panics on
+            // wasm32-unknown-unknown ("not supported on this
+            // platform"). There is nothing to inherit in a browser
+            // anyway, so skip env inheritance entirely (D-028).
+            .do_not_inherit_env(true);
         #[cfg(not(target_arch = "wasm32"))]
         let builder = Shell::builder()
             .profile(ProfileLoadBehavior::Skip)

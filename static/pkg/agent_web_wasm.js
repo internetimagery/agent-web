@@ -225,6 +225,22 @@ export class IntoUnderlyingSource {
 if (Symbol.dispose) IntoUnderlyingSource.prototype[Symbol.dispose] = IntoUnderlyingSource.prototype.free;
 
 /**
+ * Route Rust panics to the browser console. The default
+ * wasm32-unknown-unknown panic behaviour traps with no output, which
+ * makes every panic look like "unreachable executed" in the JS layer.
+ *
+ * Installed via `#[wasm_bindgen(start)]` so it runs exactly once at
+ * module instantiation — before any of our code, and never from inside
+ * a function that could itself be running during a panic (calling
+ * `set_hook` from a panicking thread panics with "cannot modify the
+ * panic hook from a panicking thread", which once masked the real
+ * message behind a second trap).
+ */
+export function install_panic_hook() {
+    wasm.install_panic_hook();
+}
+
+/**
  * Start the agent runtime. Options (D-013):
  * - `onEvent` (required): `Function` called with one JSON string per event.
  * - `systemPrompt` (optional): replaces the default system prompt.
@@ -678,7 +694,7 @@ function __wbg_get_imports() {
             console.warn(arg0);
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 2427, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 2436, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___wasm_bindgen_7260969506e07bfa___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_7260969506e07bfa___JsError___true_);
             return ret;
         },

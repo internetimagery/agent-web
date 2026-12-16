@@ -79,6 +79,20 @@ export class IntoUnderlyingSource {
 }
 
 /**
+ * Route Rust panics to the browser console. The default
+ * wasm32-unknown-unknown panic behaviour traps with no output, which
+ * makes every panic look like "unreachable executed" in the JS layer.
+ *
+ * Installed via `#[wasm_bindgen(start)]` so it runs exactly once at
+ * module instantiation — before any of our code, and never from inside
+ * a function that could itself be running during a panic (calling
+ * `set_hook` from a panicking thread panics with "cannot modify the
+ * panic hook from a panicking thread", which once masked the real
+ * message behind a second trap).
+ */
+export function install_panic_hook(): void;
+
+/**
  * Start the agent runtime. Options (D-013):
  * - `onEvent` (required): `Function` called with one JSON string per event.
  * - `systemPrompt` (optional): replaces the default system prompt.
@@ -100,6 +114,7 @@ export interface InitOutput {
     readonly agent_loadHistory: (a: number, b: number, c: number) => [number, number];
     readonly agent_reply: (a: number, b: number, c: number, d: number) => void;
     readonly agent_send: (a: number, b: number, c: number) => any;
+    readonly agent_shell: (a: number, b: number, c: number) => [number, number, number, number];
     readonly rust_zstd_wasm_shim_calloc: (a: number, b: number) => number;
     readonly rust_zstd_wasm_shim_free: (a: number) => void;
     readonly rust_zstd_wasm_shim_malloc: (a: number) => number;
@@ -108,8 +123,8 @@ export interface InitOutput {
     readonly rust_zstd_wasm_shim_memmove: (a: number, b: number, c: number) => number;
     readonly rust_zstd_wasm_shim_memset: (a: number, b: number, c: number) => number;
     readonly rust_zstd_wasm_shim_qsort: (a: number, b: number, c: number, d: number) => void;
-    readonly agent_shell: (a: number, b: number, c: number) => [number, number, number, number];
     readonly agent_stop: (a: number) => void;
+    readonly install_panic_hook: () => void;
     readonly intounderlyingbytesource_autoAllocateChunkSize: (a: number) => number;
     readonly intounderlyingbytesource_cancel: (a: number) => void;
     readonly intounderlyingbytesource_pull: (a: number, b: any) => any;
