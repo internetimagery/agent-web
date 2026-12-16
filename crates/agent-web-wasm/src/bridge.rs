@@ -52,7 +52,7 @@ pub struct ToolDef {
     pub hosts: Vec<String>,
     #[serde(default)]
     pub requires_permission: bool,
-    /// Milliseconds; default 30000 applied by the page bridge.
+    /// Seconds; default 30 applied by the page bridge.
     #[serde(default)]
     pub timeout: Option<u64>,
 }

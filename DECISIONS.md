@@ -150,7 +150,7 @@ Schema v1 (all fields JSON-serializable):
   },
   "hosts": ["*.atlassian.net"],
   "requiresPermission": true,
-  "timeout": 30000
+  "timeout": 30
 }
 ```
 
@@ -178,8 +178,8 @@ Field rules:
   confirmation before each call, via the `confirm` event + `reply()`
   (D-010). "Allow always" is remembered per (site, tool name) in
   iframe-origin localStorage.
-- `timeout` (optional, default 30000 ms) — the bridge aborts and returns
-  an error result; a hung tool must not hang the turn.
+- `timeout` (optional, default 30, unit: **seconds**) — the bridge aborts
+  and returns an error result; a hung tool must not hang the turn.
 
 Built-in tools (not host-provided):
 - `page_info` — implemented by the bookmarklet bridge (the iframe cannot

@@ -114,7 +114,7 @@ const DEFAULT_TOOLS = [
           // NOTE: strict-CSP sites may block eval/new Function here;
           // known limitation (NOTES.md, risk 3).
           const fn = new Function("args", `return (async () => { ${tool.source} })()`);
-          const timeout = tool.timeout || 30000;
+          const timeout = (tool.timeout || 30) * 1000;
           result = await Promise.race([
             fn(msg.args || {}),
             new Promise((_, reject) => setTimeout(() => reject(new Error("tool timeout")), timeout)),
