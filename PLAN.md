@@ -323,6 +323,22 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
     OPFS-backed VFS (not localStorage — 5 MB cap too small for a real
     FS). Note `run_js` already gives the LLM JavaScript directly, so the
     marginal value is the POSIX composition surface, not basic tool use.
+  - **VFS as unified store** (user, 2026-12-16): if we ever build the
+    VFS, consider it for *all* storage — conversations, locks, context
+    ("real files"), and user/LLM-authored scripts in one namespace.
+    Notes: (a) everything runs in our iframe origin, so the VFS is
+    shared across host sites automatically (same property as D-025's
+    store); unkernel's ~10 MB payload likewise caches once per origin,
+    subject to normal cache eviction. (b) LLM shell access to a VFS
+    holding its own state needs namespaced mounts (writable scratch vs
+    protected conversation/lock files) so the agent can't rm -rf its own
+    memory. (c) Do NOT perturb D-025 (localStorage, accepted, P3); the
+    VFS becomes worth it at the 5 MB cap or alongside a brush spike.
+  - **Scripts as tools** (user, 2026-12-16): the LLM writing reusable
+    scripts (and users uploading them) as an alternative to JSON tool
+    definitions — "summarize PR diffs, every time, on every site"
+    becomes a permanent script, sidestepping the deferred D-023 settings
+    UI. Rides on the shell layer above.
   Pin only; nothing scheduled, nothing adopted.
 
 ### 2.8 Phases (unchanged order, pillar-tagged)
