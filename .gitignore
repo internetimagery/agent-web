@@ -1,3 +1,4 @@
 target/
 __pycache__/
 .docker-cache/
+tests/node_modules/

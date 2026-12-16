@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-web fixture host</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; font: 15px/1.55 system-ui, sans-serif; }
+  main { max-width: 640px; padding: 40px 20px; }
+  h1 { font-size: 22px; }
+  #fixture-selection { background: rgba(128,128,128,.15); padding: 8px; border-radius: 8px; }
+  button { padding: 8px 14px; border-radius: 8px; border: 0; background: rgba(128,128,128,.25); color: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+<!-- Deterministic fake "host website" fixture for the browser tests
+     (tests/bridge.test.mjs). Known title/URL/heading/paragraph/button so
+     page_info results are assertable. Served by the same dev server. -->
+<main>
+  <h1 id="fixture-title">Fixture Host Site</h1>
+  <p id="fixture-para">This is a deterministic fixture page for agent-web
+  browser tests. It has a known title, URL, heading, paragraph and button,
+  so page_info results are assertable.</p>
+  <p id="fixture-selection">Select this sentence to make it show up as the
+  page's selected text.</p>
+  <button id="fixture-button" type="button">Fixture button</button>
+</main>
+</body>
+</html>
