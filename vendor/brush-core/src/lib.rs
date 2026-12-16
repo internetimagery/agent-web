@@ -65,8 +65,8 @@ pub use interp::{ExecutionParameters, ProcessGroupPolicy};
 pub use parser::{SourcePosition, SourcePositionOffset, SourceSpan};
 pub use results::{ExecutionControlFlow, ExecutionExitCode, ExecutionResult, ExecutionSpawnResult};
 pub use shell::{
-    CreateOptions, ProfileLoadBehavior, RcLoadBehavior, SavedCommandStatus, Shell, ShellBuilder,
-    ShellBuilderState, ShellFd, ShellState,
+    CreateOptions, OpenHint, ProfileLoadBehavior, RcLoadBehavior, SavedCommandStatus, Shell,
+    ShellBuilder, ShellBuilderState, ShellFd, ShellState, VfsOpenHook, set_vfs_open_hook,
 };
 pub use sourceinfo::SourceInfo;
 pub use variables::{ShellValue, ShellVariable};

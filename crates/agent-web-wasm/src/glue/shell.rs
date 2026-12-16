@@ -4,8 +4,9 @@
 //! brush-core 0.6 ships an *empty* builtins registry (the standard commands
 //! live in the separate `brush-builtins` crate, which we do not use), so
 //! every command here is a small custom builtin over the VFS. File
-//! redirection (`> file`) is a known limitation: brush does it with
-//! `std::fs` directly, which cannot work on wasm — use `write` instead.
+//! redirection (`>`, `>>`, `<`) works over the VFS too: the vendored
+//! brush-core exposes an embedder hook at `Shell::open_file` (D-029, see
+//! `vendor/brush-core/PATCH.md`), and [`VfsStream`] below serves it.
 //!
 //! Plumbing:
 //! - One `tokio::runtime::Runtime` (current-thread) per session; each

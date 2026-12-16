@@ -121,8 +121,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let mut options = std::fs::File::options();
         options.read(true);
 
+        // agent_web patch: hint for the embedder VfsOpenHook (sourcing
+        // reads the script).
         let opened_file: openfiles::OpenFile = self
-            .open_file(&options, path, params)
+            .open_file(&options, crate::OpenHint::Read, path, params)
             .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
 
         if opened_file.is_dir() {

@@ -1783,13 +1783,24 @@ pub(crate) async fn setup_redirect(
                         return Err(error::ErrorKind::InvalidRedirection.into());
                     }
 
+                    // agent_web patch: keep the raw (un-absolutized) target
+                    // for the embedder VfsOpenHook, so it can resolve the
+                    // path against its own cwd semantics; the absolutized
+                    // form is still used for the std::fs fallback and the
+                    // error message.
+                    let raw_target = expanded_fields.remove(0);
                     let expanded_file_path: PathBuf =
-                        shell.absolute_path(Path::new(expanded_fields.remove(0).as_str()));
+                        shell.absolute_path(Path::new(raw_target.as_str()));
+
+                    // agent_web patch: hint for the embedder hook, derived
+                    // from the redirection kind (and noclobber, below).
+                    let mut hint = crate::OpenHint::Write;
 
                     let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
                     match kind {
                         ast::IoFileRedirectKind::Read => {
                             options.read(true);
+                            hint = crate::OpenHint::Read;
                         }
                         ast::IoFileRedirectKind::Write => {
                             if shell
@@ -1802,6 +1813,7 @@ pub(crate) async fn setup_redirect(
                                     options.create(true);
                                 } else {
                                     options.create_new(true);
+                                    hint = crate::OpenHint::CreateNew;
                                 }
                                 options.write(true);
                             } else {
@@ -1813,11 +1825,16 @@ pub(crate) async fn setup_redirect(
                         ast::IoFileRedirectKind::Append => {
                             options.create(true);
                             options.append(true);
+                            hint = crate::OpenHint::Append;
                         }
                         ast::IoFileRedirectKind::ReadAndWrite => {
                             options.create(true);
                             options.read(true);
                             options.write(true);
+                            // agent_web patch: best-effort — the embedder
+                            // hook serves this as append (no truncation);
+                            // the read side of `<>` sees no data.
+                            hint = crate::OpenHint::Append;
                         }
                         ast::IoFileRedirectKind::Clobber => {
                             options.create(true);
@@ -1826,6 +1843,7 @@ pub(crate) async fn setup_redirect(
                         }
                         ast::IoFileRedirectKind::DuplicateInput => {
                             options.read(true);
+                            hint = crate::OpenHint::Read;
                         }
                         ast::IoFileRedirectKind::DuplicateOutput => {
                             options.create(true);
@@ -1836,7 +1854,7 @@ pub(crate) async fn setup_redirect(
                     let fd_num = specified_fd_num.unwrap_or(default_fd_if_unspecified);
 
                     let opened_file = shell
-                        .open_file(&options, &expanded_file_path, params)
+                        .open_file(&options, hint, raw_target.as_str(), params)
                         .map_err(|err| {
                             error::ErrorKind::RedirectionFailure(
                                 expanded_file_path.to_string_lossy().to_string(),
@@ -2004,8 +2022,10 @@ fn setup_redirect_output_and_error_to(
         .truncate(!append)
         .append(append);
 
+    // agent_web patch: hint for the embedder VfsOpenHook.
+    let hint = if append { crate::OpenHint::Append } else { crate::OpenHint::Write };
     let stdout_file = shell
-        .open_file(&file_options, &abs_file_path, params)
+        .open_file(&file_options, hint, &abs_file_path, params)
         .map_err(|err| {
             error::ErrorKind::RedirectionFailure(
                 abs_file_path.to_string_lossy().to_string(),

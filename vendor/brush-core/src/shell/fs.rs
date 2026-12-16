@@ -12,6 +12,66 @@ use crate::{
     variables,
 };
 
+// ---------------------------------------------------------------------------
+// agent_web patch (see vendor/brush-core/PATCH.md): embedder-served file
+// opens. Upstream, `Shell::open_file` always ends in `std::fs`, which has
+// no real filesystem on wasm32-unknown-unknown (redirection fails with
+// "operation not supported on this platform"). An embedder can register a
+// hook that serves opens from a virtual filesystem instead; with no hook
+// registered (every native build, and embedders that don't need one) the
+// std::fs path runs exactly as before.
+// ---------------------------------------------------------------------------
+
+/// How a file is being opened, derived from the redirection kind at the
+/// call site. Native builds ignore it; the [`VfsOpenHook`] uses it to pick
+/// semantics.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum OpenHint {
+    /// Open for reading only (`<`, `<&`, sourcing, history).
+    Read,
+    /// Open for writing, truncating or creating (`>`, `>|`, `>&`).
+    #[default]
+    Write,
+    /// Open for writing, appending (`>>`).
+    Append,
+    /// Create, but fail if the file already exists (noclobber `>`).
+    CreateNew,
+}
+
+/// An embedder-provided hook that serves file opens from a virtual
+/// filesystem. Called with the path *as given by the caller* (not
+/// absolutized against the shell's working directory), so the embedder can
+/// resolve it against its own cwd semantics. Returning an `Err` fails the
+/// open the same way a failing `std::fs` open would.
+pub type VfsOpenHook =
+    dyn Fn(OpenHint, &Path) -> Result<Box<dyn openfiles::Stream>, std::io::Error> + Send + Sync;
+
+thread_local! {
+    static VFS_OPEN_HOOK: std::cell::RefCell<Option<std::sync::Arc<VfsOpenHook>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Registers the embedder hook for this thread. One shell per thread is
+/// the supported arrangement (the same one brush's task model assumes);
+/// registering again replaces the previous hook.
+pub fn set_vfs_open_hook(hook: std::sync::Arc<VfsOpenHook>) {
+    VFS_OPEN_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+/// Runs the registered hook, if any. `Ok(None)` means "no hook — fall
+/// through to std::fs".
+fn vfs_open_hook(
+    hint: OpenHint,
+    path: &Path,
+) -> Result<Option<openfiles::OpenFile>, std::io::Error> {
+    VFS_OPEN_HOOK.with(|slot| match slot.borrow().as_ref() {
+        Some(hook) => {
+            hook(hint, path).map(|stream| Some(openfiles::OpenFile::Stream(stream)))
+        }
+        None => Ok(None),
+    })
+}
+
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// Sets the shell's current working directory to the given path.
     ///
@@ -232,11 +292,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// # Arguments
     ///
     /// * `options` - The options to use opening the file.
+    /// * `hint` - agent_web patch: how the file is being opened, for the
+    ///   embedder [`VfsOpenHook`]; ignored when no hook is registered.
     /// * `path` - The path to the file to open; may be relative to the shell's working directory.
     /// * `params` - Execution parameters.
     pub(crate) fn open_file(
         &self,
         options: &std::fs::OpenOptions,
+        hint: OpenHint,
         path: impl AsRef<Path>,
         params: &ExecutionParameters,
     ) -> Result<openfiles::OpenFile, std::io::Error> {
@@ -256,6 +319,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         if let Some(fd_num) = shell_fd_path_to_fd(&path_to_open)
             && let Some(open_file) = params.try_fd(self, fd_num)
         {
+            return Ok(open_file);
+        }
+
+        // agent_web patch: an embedder-served open (virtual filesystem)
+        // takes precedence over std::fs when a hook is registered. The
+        // hook sees the path as given, not absolutized, so embedders can
+        // resolve it against their own cwd semantics.
+        if let Some(open_file) = vfs_open_hook(hint, path.as_ref())? {
             return Ok(open_file);
         }
 

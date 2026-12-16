@@ -45,6 +45,8 @@ mod state;
 mod traps;
 
 pub use builder::{CreateOptions, ShellBuilder, ShellBuilderState};
+// agent_web patch: embedder-served file opens (see shell/fs.rs).
+pub use fs::{OpenHint, VfsOpenHook, set_vfs_open_hook};
 pub use initscripts::{ProfileLoadBehavior, RcLoadBehavior};
 pub use state::ShellState;
 

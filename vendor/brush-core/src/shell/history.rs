@@ -15,8 +15,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let mut options = std::fs::File::options();
         options.read(true);
 
+        // agent_web patch: hint for the embedder VfsOpenHook (history
+        // reads the history file).
         let mut history_file =
-            self.open_file(&options, history_path, &self.default_exec_params())?;
+            self.open_file(&options, crate::OpenHint::Read, history_path, &self.default_exec_params())?;
 
         // Check on the file's size.
         if let openfiles::OpenFile::File(file) = &mut history_file {
