@@ -274,13 +274,28 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
     speculative fit for the settings page (user-defined providers),
     worth a look before hand-rolling provider config (D-023).
 - **Not a fit (v1)**: `oi-kit-bindings` (Python/Kotlin uniffi),
-  `oi-kit-local-inference` + `oi-kit-download-manager` (native local
-  model execution, tokio/fs — not browser), `oi-kit-providers`'
+  `oi-kit-download-manager` (native file downloads), `oi-kit-providers`'
   server-side adapters (anthropic/azure/databricks/google — CORS and
-  keys are D-006's problem), `browser_live_transport` (WebRTC audio —
-  only if voice ever lands).
+  keys are D-006's problem).
+- **`oi-kit-local-inference`**: native local model execution
+  (llamacpp/MLX) — not browser-shaped, but *local AI is the preferred
+  provider direction* (see P2). In-browser local inference would need
+  WebGPU (e.g. WebLLM) or a local OpenAI-compatible server (ollama,
+  llama.cpp server — which the P2a fake-server adapter would already
+  speak to). Revisit at P2/D-006.
+- **`browser_live_transport`**: WebRTC data-channel bridge — see the
+  parked voice idea in §2.7.
 
-### 2.7 Phases (unchanged order, pillar-tagged)
+### 2.7 Parked ideas (pinned — recorded, not scheduled)
+- **Voice live sessions** (user, 2026-12-16 — "very interesting"):
+  audio in/out with the LLM able to read the page. Shape: local Whisper
+  (STT) for the user's speech, local TTS for replies, page reading via
+  the existing tools (`page_info`, `run_js`). Candidate transport:
+  `oi-kit-providers::browser_live_transport` (browser-owned WebRTC data
+  channels, protocol messages only). Pairs with the local-AI provider
+  preference. Far future; pin only.
+
+### 2.8 Phases (unchanged order, pillar-tagged)
 - **P1** oi-kit integration, fake provider, wasm build pipeline.
   *(Pillar 1+2)* — **first pass done**: real StateMachine over an
   in-memory store, scripted fake provider, host-tool dispatch over the
@@ -296,7 +311,9 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
 - **P2** real provider + streaming deltas/usage. *(Pillar 2)* — before
   hand-rolling, evaluate `oi-kit-providers` (existing adapters:
   anthropic, azure_foundry, databricks, …) vs a thin fetch adapter;
-  feeds the D-006 decision.
+  feeds the D-006 decision. **Local AI is preferred** where it works
+  (user, 2026-12-16); a hosted provider is the convenient fallback —
+  look at both when we get here.
 - **P3** localStorage persistence + **multiple conversations** (D-025,
   proposed: Conversation objects, cross-tab locks, unload guard) +
   settings UI (D-023: in-panel gear view, provider presets, user tools
