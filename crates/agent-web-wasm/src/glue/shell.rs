@@ -31,7 +31,7 @@ use brush_core::builtins::{
 };
 use brush_core::openfiles::{OpenFile, OpenFiles, Stream};
 use brush_core::{
-    Error, ExecutionContext, ExecutionExitCode, ExecutionResult, ProfileLoadBehavior,
+    Error, ExecutionContext, ExecutionExitCode, ExecutionResult, OpenHint, ProfileLoadBehavior,
     RcLoadBehavior, Shell, ShellExtensions, SourceInfo,
 };
 use oi_kit_agent::operation::Emitter;
@@ -134,6 +134,155 @@ impl Stream for CaptureStream {
         Err(Error::from(std::io::Error::new(
             IoErrorKind::Unsupported,
             "capture stream has no file descriptor",
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// VfsStream: an in-memory brush `Stream` backed by the VFS (D-029).
+// ---------------------------------------------------------------------------
+
+/// What a [`VfsStream`] does. A read stream snapshots the file's bytes at
+/// open; a write stream accumulates bytes and writes them through to the
+/// VFS on every `write` call (prefix = existing content for `>>`, or the
+/// truncation-on-first-write behavior for `>` — the VFS has no truncate
+/// primitive, so truncation happens with the first write instead of at
+/// open; the observable behavior is the same for every command we run).
+#[derive(Clone)]
+enum VfsStreamState {
+    Read { data: Vec<u8>, pos: usize },
+    Write { written: Vec<u8>, prefix: Option<String> },
+}
+
+/// Serves one brush file open (redirection, sourcing, history) from the
+/// session's [`Vfs`] via the vendored `Shell::open_file` hook (D-029, see
+/// `vendor/brush-core/PATCH.md` patch #5).
+#[derive(Clone)]
+pub struct VfsStream {
+    vfs: Arc<Mutex<Vfs>>,
+    path: String,
+    inner: Arc<Mutex<VfsStreamState>>,
+}
+
+impl VfsStream {
+    /// Open `path` (raw, as brush gave it to us) per `hint`. `Vfs::read` /
+    /// `write` / `exists` resolve against the VFS's *own* cwd, so raw paths
+    /// give redirection cwd fidelity (`cd /tmp; echo x > f` → `/tmp/f`).
+    pub fn open(
+        vfs: Arc<Mutex<Vfs>>,
+        path: &str,
+        hint: OpenHint,
+    ) -> Result<Self, std::io::Error> {
+        let state = match hint {
+            OpenHint::Read => {
+                let data = vfs
+                    .lock()
+                    .map_err(|_| poisoned())?
+                    .read(path)
+                    .map_err(|_| not_found(path))?
+                    .into_bytes();
+                VfsStreamState::Read { data, pos: 0 }
+            }
+            OpenHint::Append => {
+                // `>>` keeps existing content; a missing file starts empty.
+                let prefix = vfs.lock().map_err(|_| poisoned())?.read(path).ok();
+                VfsStreamState::Write { written: Vec::new(), prefix }
+            }
+            OpenHint::Write | OpenHint::CreateNew => {
+                if hint == OpenHint::CreateNew
+                    && vfs.lock().map_err(|_| poisoned())?.exists(path)
+                {
+                    return Err(std::io::Error::new(
+                        IoErrorKind::AlreadyExists,
+                        format!("{path}: file exists"),
+                    ));
+                }
+                VfsStreamState::Write { written: Vec::new(), prefix: None }
+            }
+        };
+        Ok(Self { vfs, path: path.to_owned(), inner: Arc::new(Mutex::new(state)) })
+    }
+}
+
+fn poisoned() -> std::io::Error {
+    std::io::Error::new(IoErrorKind::Other, "vfs lock poisoned")
+}
+
+fn not_found(path: &str) -> std::io::Error {
+    std::io::Error::new(IoErrorKind::NotFound, format!("{path}: no such file or directory"))
+}
+
+impl IoWrite for VfsStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let (prefix, written) = {
+            let mut state = self.inner.lock().map_err(|_| poisoned())?;
+            match &mut *state {
+                VfsStreamState::Write { written, prefix } => {
+                    written.extend_from_slice(buf);
+                    (prefix.take().unwrap_or_default(), std::mem::take(written))
+                }
+                VfsStreamState::Read { .. } => {
+                    return Err(std::io::Error::new(
+                        IoErrorKind::Unsupported,
+                        "vfs stream opened for reading",
+                    ));
+                }
+            }
+        };
+        // The inner lock is dropped here, *before* the VFS lock is taken —
+        // builtins release the VFS lock before writing stdout, and this
+        // write-through path must not hold both at once (deadlock).
+        let mut content = prefix;
+        content.push_str(&String::from_utf8_lossy(&written));
+        let mut vfs = self.vfs.lock().map_err(|_| poisoned())?;
+        vfs.write(&self.path, &content)
+            .map_err(|e| std::io::Error::new(IoErrorKind::Other, e))?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(()) // every write already went through to the VFS
+    }
+}
+
+impl std::io::Read for VfsStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut state = self.inner.lock().map_err(|_| poisoned())?;
+        match &mut *state {
+            VfsStreamState::Read { data, pos } => {
+                let n = std::cmp::min(buf.len(), data.len() - *pos);
+                buf[..n].copy_from_slice(&data[*pos..*pos + n]);
+                *pos += n;
+                Ok(n)
+            }
+            VfsStreamState::Write { .. } => Err(std::io::Error::new(
+                IoErrorKind::Unsupported,
+                "vfs stream opened for writing",
+            )),
+        }
+    }
+}
+
+impl Stream for VfsStream {
+    fn clone_box(&self) -> Box<dyn Stream> {
+        Box::new(self.clone())
+    }
+
+    // unix-only trait items (cfg(unix) in brush): a VFS stream has no file
+    // descriptor to hand out (CaptureStream pattern).
+    #[cfg(unix)]
+    fn try_clone_to_owned(&self) -> Result<std::os::fd::OwnedFd, Error> {
+        Err(Error::from(std::io::Error::new(
+            IoErrorKind::Unsupported,
+            "vfs stream has no file descriptor",
+        )))
+    }
+
+    #[cfg(unix)]
+    fn try_borrow_as_fd(&self) -> Result<std::os::fd::BorrowedFd<'_>, Error> {
+        Err(Error::from(std::io::Error::new(
+            IoErrorKind::Unsupported,
+            "vfs stream has no file descriptor",
         )))
     }
 }
@@ -584,6 +733,22 @@ impl ShellSession {
             .build()
             .map_err(|e| format!("tokio runtime build failed: {e}"))?;
         let vfs = Arc::new(Mutex::new(load_vfs()));
+        // D-029: serve every brush file open (redirection, sourcing, history)
+        // from the session's VFS instead of std::fs, which is a
+        // "not supported" stub on wasm32. The hook looks the VFS up through
+        // the thread-local slot at call time, so one registered closure is
+        // session-agnostic and always serves whichever session is currently
+        // running on this thread. Paths arrive raw (un-absolutized); the
+        // Vfs resolves them against its own cwd — that is what gives
+        // redirection cwd fidelity. (At build time below the slot is
+        // unbound, so the history-load open fails and brush swallows it.)
+        brush_core::set_vfs_open_hook(Arc::new(|hint, path| {
+            let vfs = VFS_SLOT.with(|slot| slot.borrow().clone()).ok_or_else(|| {
+                std::io::Error::new(IoErrorKind::Other, "vfs slot not bound")
+            })?;
+            let stream = VfsStream::open(vfs, &path.to_string_lossy(), hint)?;
+            Ok(Box::new(stream) as Box<dyn Stream>)
+        }));
         // brush's Shell::new() falls back to std::env::current_dir() when no
         // working dir is given, which fails on wasm32-unknown-unknown (the
         // "unreachable executed" trap). Seed it explicitly on wasm; the
@@ -681,8 +846,9 @@ impl ShellSession {
 
 const SHELL_TOOL_DESCRIPTION: &str = "Run a command line in the agent's in-browser shell. \
 The shell sees a small virtual filesystem (builtins: echo, pwd, cd, ls, cat, mkdir, rm, \
-write, true, false, source). There is no file redirection (`> file`); use `write <path> \
-<words...>` to save files. The filesystem persists across turns and sessions.";
+write, true, false, source). `>`/`>>`/`<` redirection works over the VFS (e.g. \
+`echo hey > file.txt`, `cat < file.txt`). The filesystem persists across turns and \
+sessions.";
 
 pub struct ShellTools {
     shell: Arc<ShellSession>,
@@ -826,6 +992,55 @@ mod tests {
         let out = s.run("source greet.sh").unwrap();
         assert_eq!(out.exit_code, 0, "{out:?}");
         assert!(out.stdout.contains("hello from script"), "{out:?}");
+    }
+
+    #[test]
+    fn output_redirection_writes_to_vfs() {
+        let s = session();
+        assert_eq!(s.run("echo hey > file.txt").unwrap().exit_code, 0);
+        let cat = s.run("cat file.txt").unwrap();
+        assert_eq!(cat.stdout, "hey\n", "{cat:?}");
+    }
+
+    #[test]
+    fn append_and_overwrite_redirection() {
+        let s = session();
+        s.run("echo a > f").unwrap();
+        s.run("echo b >> f").unwrap();
+        assert_eq!(s.run("cat f").unwrap().stdout, "a\nb\n");
+        s.run("echo c > f").unwrap();
+        assert_eq!(s.run("cat f").unwrap().stdout, "c\n");
+    }
+
+    #[test]
+    fn input_redirection_feeds_stdin() {
+        let s = session();
+        s.run("write src.txt hello redirect").unwrap();
+        let out = s.run("cat < src.txt").unwrap();
+        assert_eq!(out.stdout, "hello redirect", "{out:?}");
+    }
+
+    #[test]
+    fn redirection_respects_vfs_cwd() {
+        let s = session();
+        s.run("mkdir -p /d").unwrap();
+        s.run("cd /d").unwrap();
+        s.run("echo x > f.txt").unwrap();
+        // The raw path went through the VFS's own cwd resolution.
+        assert_eq!(s.run("cat /d/f.txt").unwrap().stdout, "x\n");
+        let ls = s.run("ls /d").unwrap();
+        assert!(ls.stdout.contains("f.txt"), "{ls:?}");
+    }
+
+    #[test]
+    fn redirect_from_missing_file_errors() {
+        let s = session();
+        // A failed redirect open fails the command gracefully: exit 1 with
+        // the message on stderr (brush reports it as a redirect failure) —
+        // no trap, no Err from run().
+        let out = s.run("cat < /nope.txt").unwrap();
+        assert_ne!(out.exit_code, 0, "{out:?}");
+        assert!(out.stderr.contains("no such file"), "{out:?}");
     }
 
     #[test]

@@ -66,7 +66,7 @@ const DEFAULT_SYSTEM_PROMPT: &str = "You are agent-web, an assistant running in 
 user's browser. You can use the provided tools to read and act on the page. You also \
 have a `shell` tool: a small in-browser shell over a virtual filesystem that persists \
 across turns (builtins: echo, pwd, cd, ls, cat, mkdir, rm, write, true, false, source; \
-no `>` redirection — use `write <path> <words...>` to save files). Use the shell to \
+`>`/`>>`/`<` redirection works over the VFS, e.g. `echo hey > file.txt`). Use the shell to \
 take notes, stage text, and run multi-step commands. Be concise. When a tool's result \
 matters, quote the parts you relied on.";
 

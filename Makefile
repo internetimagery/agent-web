@@ -27,6 +27,12 @@ build: image
 		wasm-pack build crates/agent-web-wasm --target web --release --out-dir /work/static/pkg
 
 
+## Build the image used by `make build` (cached; rebuild only on
+## scripts/Dockerfile changes). Restored — 82b5b34 dropped it by accident
+## while removing image-test, breaking `make build` on fresh machines.
+image:
+	docker build -q -t $(DOCKER_IMAGE) -f scripts/Dockerfile .
+
 ## Same as `build`, but with the host toolchain (needs clang — D-016).
 build-native:
 	wasm-pack build crates/agent-web-wasm --target web --release --out-dir $(PKG_DIR)

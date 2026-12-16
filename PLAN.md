@@ -371,6 +371,10 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   brush-core is now vendored (`vendor/brush-core`, patched for
   wasm-hostile std::time/env) and the tokio runtime uses `enable_io()`;
   see D-028 for the full trap chain and the node-repro method.
+  **Amended 2026-12-17 (D-029):** file redirection (`>`/`>>`/`<`) now
+  works over the VFS — vendored brush-core patch #5 adds an `open_file`
+  hook (`OpenHint` + `VfsOpenHook`), served by `VfsStream` in
+  `glue/shell.rs`; the D-027 "no redirection" limitation is superseded.
 
 ### 2.8 Phases (unchanged order, pillar-tagged)
 - **P1** oi-kit integration, fake provider, wasm build pipeline.
@@ -417,6 +421,10 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   full turn against the fake provider. Open risk: oi-kit's confirm flow
   uses `tokio::time::timeout` — confirm-gated host tools will panic at
   turn time on wasm (separate issue).
+  **Redirection landed 2026-12-17 (D-029):** `>`/`>>`/`<` work over the
+  VFS via vendored brush-core patch #5 (`open_file` hook + `VfsStream`);
+  30/30 cargo + 21/21 node. Supersedes D-027's "no file redirection"
+  bullet.
 - **P4** page tools polish (allow-always per site — evaluate oi-kit's
   `tool_approval`/`permission` first), subagent. *(Pillar 2+3)*
 - **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*

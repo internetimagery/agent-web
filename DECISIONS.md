@@ -732,3 +732,71 @@ request-construction path (chrono timestamps included) runs clean.
   builtins.
 - brush-on-wasm is builds-only upstream — expect more surprises; the
   node repro is the fastest way to find them.
+
+---
+
+## D-029 — VFS-backed file redirection: vendored `open_file` hook + `VfsStream` (accepted — landed 2026-12-17)
+
+**Supersedes D-027's "No file redirection (`>`) on wasm" bullet** (that
+history stays as written; this entry is the amendment).
+
+The problem: after D-028, the terminal worked but redirection failed
+gracefully-but-deadly — `echo hey > file.txt` → `error: failed to
+redirect to /file.txt: operation not supported on this platform`. Every
+brush file open funnels through `Shell::open_file`, which ends in
+`std::fs::OpenOptions::open` → brush's `sys::stubs::fs` on
+wasm32-unknown-unknown. D-027 had called this a known limitation with no
+hook "without forking brush" — we now vendor brush-core (D-028), so the
+hook exists.
+
+**The fix, both sides:**
+
+- **Vendored brush-core patch #5** (`vendor/brush-core/PATCH.md`): an
+  `OpenHint` enum (`Read` / `Write` (default) / `Append` / `CreateNew`) —
+  needed because `std::fs::OpenOptions` has no public accessors, so the
+  open mode cannot be introspected — plus a `VfsOpenHook` type and a
+  thread-local slot (`set_vfs_open_hook`). `open_file()` consults the
+  hook after the `/dev/fd` check and **before** `options.open()`,
+  receiving the **raw** (un-absolutized) path at the redirect site.
+  Call sites pass a hint: interp.rs (file-redirect site — hint derived
+  from `IoFileRedirectKind`; `>&file` form — absolutized path),
+  execution.rs (sourcing, `Read`), history.rs (history read, `Read`).
+  **Not cfg-gated**: host-testable, and with no hook registered the
+  `std::fs` path runs unchanged — native behaviour is byte-identical.
+- **agent-web side**: `VfsStream` (`glue/shell.rs`) — an in-memory brush
+  `Stream` backed by the session's `Vfs` — registered as the hook in
+  `ShellSession::new`. The closure looks the VFS up through `VFS_SLOT` at
+  call time, so one registered closure is session-agnostic and always
+  serves the currently-running session (multi-session-safe on one
+  thread). The raw-path convention gives cwd fidelity: `Vfs::read/write`
+  resolve against the VFS's *own* cwd, so `cd /tmp; echo x > f` lands in
+  `/tmp/f`. History load at build time is safe: the slot is unbound then,
+  the hook errors, brush swallows it.
+
+**Deviations from real-shell semantics (all deliberate):**
+
+- **Truncate-on-first-write, not at open** — the VFS has no truncate
+  primitive, so `>` writes the whole new content (prefix dropped) on the
+  first `write` call. A command that opens for writing but never writes
+  (`true > f`) neither creates nor truncates. Observable behavior is the
+  same for every command we run.
+- **Text-only** — the VFS stores `String`; writes go through
+  `String::from_utf8_lossy`. Binary redirection would corrupt.
+- **`<>` (read-write) is best-effort** — mapped to the `Append` hint; the
+  read side sees no data (a read stream snapshots at open, a write stream
+  does not read).
+- **`>&file` form is root-anchored** — that call site passes the
+  absolutized path (against brush's own cwd, `/` on wasm); rare form.
+
+**Error behavior**: a failed redirect open fails the command gracefully —
+exit 1 with `error: failed to redirect to …` on stderr (brush's redirect
+error reporting), no trap, no `Err` from `ShellSession::run`. Verified by
+the new host test `redirect_from_missing_file_errors`.
+
+**Out of scope**: here-docs use `sys::pipes::pipe()`, not `open_file` —
+pipes/here-docs on wasm remain unverified (carried risk from D-028).
+
+**Verification**: 5 new host tests (output redirection → VFS, append +
+overwrite, `<` feeds stdin, cwd fidelity, missing-file error) — 30/30
+cargo, 21/21 node. `SHELL_TOOL_DESCRIPTION` and `DEFAULT_SYSTEM_PROMPT`
+updated (both previously told the agent redirection does not exist).

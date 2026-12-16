@@ -84,8 +84,8 @@ impl Vfs {
         Ok(())
     }
 
-    // Used by host tests; not called from the wasm target itself.
-    #[allow(dead_code)]
+    /// Whether `path` exists (file or directory). Used by host tests and by
+    /// `VfsStream::open` for the noclobber `CreateNew` hint (D-029).
     pub fn exists(&self, path: &str) -> bool {
         let resolved = Self::normalize(path, &self.cwd);
         self.files.contains_key(&resolved) || self.dirs.contains(&resolved)
