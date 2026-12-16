@@ -367,6 +367,10 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   stay in their own D-025 keys — structural protection), unkernel, and
   OPFS-backed coreutils. File redirection (`>`) does not work on wasm
   (brush uses std::fs directly); `write` builtin compensates.
+  **Amended 2026-12-16 (D-028):** the bundle trapped at runtime —
+  brush-core is now vendored (`vendor/brush-core`, patched for
+  wasm-hostile std::time/env) and the tokio runtime uses `enable_io()`;
+  see D-028 for the full trap chain and the node-repro method.
 
 ### 2.8 Phases (unchanged order, pillar-tagged)
 - **P1** oi-kit integration, fake provider, wasm build pipeline.
@@ -401,6 +405,18 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   **done** (2026-12-16): brush-core bundled direct, Rust VFS in
   localStorage, 10 builtins, toggleable `>_` terminal pane sharing the
   agent's session, first built-in agent tool. 25/25 cargo + 15/15 node.
+  **Runtime fix landed 2026-12-16 (D-028, f1698a4):** the bundled shell
+  trapped at runtime ("unreachable executed") — four stacked
+  std-hostility landmines (env::current_dir, env::vars, tokio time
+  driver via Instant::now, brush's SystemTime::now) plus a panic-hook
+  pitfall. Fixed via vendored brush-core (`vendor/`, `[patch.crates-io]`,
+  four cfg-gated patches), `enable_io()` not `enable_all()`,
+  `do_not_inherit_env` on wasm, panic hook at `#[wasm_bindgen(start)]`,
+  and `ShellSession::new() -> Result`. Verified by a node repro
+  (initSync against static/pkg) covering start + 12 shell commands + a
+  full turn against the fake provider. Open risk: oi-kit's confirm flow
+  uses `tokio::time::timeout` — confirm-gated host tools will panic at
+  turn time on wasm (separate issue).
 - **P4** page tools polish (allow-always per site — evaluate oi-kit's
   `tool_approval`/`permission` first), subagent. *(Pillar 2+3)*
 - **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*

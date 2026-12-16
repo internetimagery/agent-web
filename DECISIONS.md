@@ -646,3 +646,89 @@ browser storage").
   and host-tool-wins) and 15/15 node; `make test` runs both. Wasm
   build validated via Docker `make build` (host lacks clang; hard rule:
   no installs).
+
+## D-028 — Making brush + tokio survive wasm32-unknown-unknown: vendored brush-core, enable_io, instantiation-time panic hook (accepted — landed 2026-12-16, f1698a4)
+
+The D-027 shell bundled cleanly but *trapped* at runtime: every chat
+send and terminal command died with Firefox's generic
+"unreachable executed" (Rust panics on wasm32-unknown-unknown trap
+without a message). Four stacked std-hostility landmines were found by
+peeling them one at a time — each fix exposed the next. This decision
+records the end state and the debugging method that found it.
+
+### The four landmines and their fixes
+
+1. **`std::env::current_dir()`** — brush's `Shell::new` falls back to it
+   when no working dir is set; it traps on wasm. Fixed in ca706d9:
+   seed `working_dir("/")` on the wasm builder chain.
+2. **`std::env::vars()`** — brush's wasm env layer
+   (`sys/wasm/env.rs`) calls it from `inherit_env_vars` during
+   `Shell::new`; traps with "not supported on this platform". Fixed
+   with `.do_not_inherit_env(true)` on the wasm builder chain — there
+   is nothing to inherit in a browser anyway. (Native behaviour
+   unchanged.)
+3. **`std::time::Instant::now()` / `SystemTime::now()`** — two sources:
+   - tokio: oi-kit unifies tokio's `time` feature into the wasm build,
+     so `enable_all()` builds the time driver, whose `TimeSource::new`
+     calls `Instant::now()`. Fixed: `.enable_io()` instead — IO is a
+     no-op stub on wasm (cfg-gated `ParkThread`), a real driver on
+     native, and we need no timers. **This amends D-027's claim that
+     `enable_all()` is safe on wasm — it is not, once any dependency
+     turns on tokio's `time` feature.**
+   - brush: `Shell::default()` seeds a stopwatch from
+     `SystemTime::now()`, and the EPOCHREALTIME/EPOCHSECONDS/SECONDS
+     well-known vars call it per read. brush-core 0.6.0 is the latest
+     release and upstream treats wasm32-unknown-unknown as *builds-only*
+     (their wasm story is wasi). No upgrade path; `build-std`/nightly
+     is blocked by the no-installs hard rule; `catch_unwind` is useless
+     (the Shell never exists after the catch). **Decision: vendor
+     brush-core 0.6.0 into `vendor/brush-core/` (MIT) with four
+     cfg-gated patches seeded from `UNIX_EPOCH` on wasm, wired via
+     `[patch.crates-io]`.** Native builds are byte-identical (all
+     patches are `cfg(target_family = "wasm")`). `PATCH.md` in the
+     vendor dir documents the sites, the deliberately-unpatched
+     wasm-hostile sites (time builtin, prompt, history — all
+     unreachable in our usage), and the refresh procedure: on any brush
+     version bump, re-copy and re-apply; never `cargo update`
+     brush-core without re-vendoring.
+4. **The panic hook itself** — initially installed inside `start()`.
+   After a wasm trap, std's panic state is *stuck* in "panicking" (the
+   trap never returns to reset it), so a second `start()` on that
+   thread hit `set_hook` and panicked with "cannot modify the panic
+   hook from a panicking thread", masking the real message behind a
+   second trap. Fixed: the hook installs via `#[wasm_bindgen(start)]`,
+   which runs exactly once at module instantiation — before any of our
+   code, never during a panic. The hook immediately proved its worth
+   by printing the real messages for landmines 2 and 3.
+
+Also: `ShellSession::new()` now returns `Result<Self, String>` so a
+broken shell surfaces as an error message in the UI instead of a
+message-less trap.
+
+### Verification method (keep this)
+
+**Node repro**: `static/pkg` is node-compatible (the wasm-bindgen glue
+guards `typeof window === 'undefined'`). Load it with
+`pkg.initSync({ module: readFileSync('.../agent_web_wasm_bg.wasm') })`
+— *not* `fetch(file://…)`, which node's undici rejects — and the panic
+hook prints real messages to node's console. This turned a
+browser-only, message-less trap into a named panic with file:line in
+seconds. `/tmp/repro_panic.mjs` exercises start() + 12 shell commands;
+`/tmp/repro_turn.mjs` drives a full turn against the fake provider
+(:8790). On node the provider fails with "no window" (web_sys::window()
+is None) — expected; the point is that oi-kit converts the provider
+error into an error message in the conversation with no panic, and the
+request-construction path (chrono timestamps included) runs clean.
+
+### Known remaining risks (not fixed here)
+
+- **oi-kit confirm flow**: `action_required_manager.rs` uses
+  `tokio::time::timeout`/`sleep` (lines ~227/309/522/666). With no time
+  driver, a confirm-gated tool call will panic at *turn* time on wasm.
+  The built-in `shell` tool has no confirm gate; host-page tools may.
+  Separate issue — decide whether to disable the confirm gate on wasm.
+- **Pipes / command substitution** on wasm are unverified (brush
+  `tokio::spawn` inside `block_on`); the node repro only exercises
+  builtins.
+- brush-on-wasm is builds-only upstream — expect more surprises; the
+  node repro is the fastest way to find them.
