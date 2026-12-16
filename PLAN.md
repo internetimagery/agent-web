@@ -313,9 +313,12 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   zstd-sys constraint (D-016/D-018); artifacts committed per D-014.
   **P1 complete** (2026-12-16), validated end-to-end in a real browser
   on github.com and meshllm.cloud (iframe + popup modes).
-- **P2a** OpenAI-compatible provider adapter: oi-kit `Provider` trait →
-  fetch to `/v1/chat/completions` with `config {model, baseUrl}` (D-013);
-  validated against `make fake-provider` (D-022) so P2 = "swap baseUrl".
+- **P2a** OpenAI-compatible provider adapter — **done** (2026-12-16):
+  oi-kit `Provider` trait → fetch to `/v1/chat/completions`
+  (`glue/openai_provider.rs`, wasm-only; host keeps FakeProvider for
+  tests). Hardcoded default = fake server (D-022); `config {model,
+  baseUrl}` override per D-013; settings UI deferred (D-023).
+  Non-streaming for now — SSE deltas are P2b.
 - **P2** real provider + streaming deltas/usage. *(Pillar 2)* — before
   hand-rolling, evaluate `oi-kit-providers` (existing adapters:
   anthropic, azure_foundry, databricks, …) vs a thin fetch adapter;
@@ -365,11 +368,13 @@ The user's journey is three moments; design each one.
 - DONE: status dot — grey idle / pulsing amber thinking.
 - DONE (UX): app body uses `background: Canvas` and the frame is
   transparent, so dark host pages get no white flash (0ecfd6f).
-- REMAINING: gear → in-panel settings view (provider, model, key, user
-  tools, per-conversation tool toggles, clear conversation, about) — P3,
-  scope proposed in D-023; markdown rendering of assistant messages
-  (hand-rolled, escape-first, no deps) — proposed in D-024;
-  `?debug=1` raw event stream — dev aid, not built.
+- DONE (D-024): markdown rendering of assistant messages — hand-rolled,
+  escape-first, no deps; user messages stay plain text; deltas
+  re-render the in-flight bubble. Panel default 480×680 (bookmarklet).
+- DEFERRED (D-023): gear → in-panel settings view (provider, model,
+  key, user tools, per-conversation tool toggles, clear conversation,
+  about) — provider stays hardcoded to the fake endpoint for now.
+- `?debug=1` raw event stream — dev aid, not built.
 
 ### 3.4 What the agent is told about the page (context policy)
 - **Auto-injected every turn** (no tool round-trip): page URL, title,

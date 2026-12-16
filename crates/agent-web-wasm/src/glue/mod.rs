@@ -5,6 +5,12 @@
 //! steering. Every effect that lands is turned into an event for the host's
 //! `onEvent` callback (DECISIONS.md D-003).
 
+// The scripted fake is host-only (tests); the HTTP provider is wasm-only
+// (fetch exists only there). Each target compiles exactly one.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fake;
+#[cfg(target_arch = "wasm32")]
+pub mod openai_provider;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod provider;
 pub mod store;

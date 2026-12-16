@@ -20,10 +20,10 @@
 //! bookmarklet never see oi-kit.
 //!
 //! First pass (PLAN.md P1): oi-kit's `StateMachine` driven in memory over
-//! an in-memory store, with the scripted fake provider (no account, no
-//! model, no network) and host tools dispatched to the page over the
-//! postMessage bridge. The real provider lands in P2 behind the same
-//! `Provider` trait.
+//! an in-memory store, with host tools dispatched to the page over the
+//! postMessage bridge. Provider (P2a): wasm builds speak OpenAI-wire over
+//! `fetch` (`glue::openai_provider`, default = the fake server, D-022);
+//! host builds keep the scripted fake so tests need no network.
 
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +35,9 @@ mod glue;
 
 pub use bridge::{ToolDef, ToolParam};
 use bridge::{Approvals, Bridge, PageTools};
+#[cfg(target_arch = "wasm32")]
+use glue::openai_provider::{OpenAiProvider, DEFAULT_BASE_URL};
+#[cfg(not(target_arch = "wasm32"))]
 use glue::provider::FakeProvider;
 use glue::store::{Listener, Runtime, SendSync, Session, Store, Effect};
 
@@ -44,6 +47,7 @@ use oi_kit_agent::inference::InferenceRunner;
 use oi_kit_agent::machine::{SessionLoader, StateMachine, Step};
 use oi_kit_agent::operation::{Emitter, Operation, RunStatus};
 use oi_kit_agent::tool::ToolOperation;
+use oi_kit_provider_types::base::Provider;
 use oi_kit_provider_types::conversation::Conversation;
 use oi_kit_provider_types::model::ModelConfig;
 use serde_json::json;
@@ -84,7 +88,7 @@ fn model_config(config: &Option<serde_json::Value>) -> ModelConfig {
         .as_ref()
         .and_then(|c| c.get("model"))
         .and_then(|m| m.as_str())
-        .unwrap_or("fake")
+        .unwrap_or("fake-model")
         .to_owned();
     ModelConfig {
         model_name,
@@ -116,7 +120,7 @@ fn hostname_of(url: &str) -> Option<String> {
 /// Everything one `Agent` owns.
 struct Inner {
     store: Arc<Store>,
-    provider: Arc<FakeProvider>,
+    provider: Arc<dyn Provider>,
     system_prompt: String,
     tools: Vec<ToolDef>,
     page_hostname: Option<String>,
@@ -318,10 +322,25 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
     let bridge = Arc::new(Bridge::new());
     bridge::install_listener(bridge.clone());
 
+    // P2a: wasm builds talk OpenAI-wire to `config.baseUrl` (default: the
+    // fake provider, D-022 — settings UI deferred, D-023). Host builds keep
+    // the scripted fake so `cargo test` needs no network.
+    #[cfg(target_arch = "wasm32")]
+    let base_url = config
+        .as_ref()
+        .and_then(|c| c.get("baseUrl"))
+        .and_then(|b| b.as_str())
+        .unwrap_or(DEFAULT_BASE_URL)
+        .to_owned();
+    #[cfg(target_arch = "wasm32")]
+    let provider: Arc<dyn Provider> = Arc::new(OpenAiProvider::new(base_url));
+    #[cfg(not(target_arch = "wasm32"))]
+    let provider: Arc<dyn Provider> = Arc::new(FakeProvider::new());
+
     Ok(Agent {
         inner: Arc::new(Inner {
             store: Arc::new(Store::new(listener)),
-            provider: Arc::new(FakeProvider::new()),
+            provider,
             system_prompt: opt_string(&options, "systemPrompt")
                 .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_owned()),
             tools,

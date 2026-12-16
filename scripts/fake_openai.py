@@ -38,16 +38,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEFAULT_TOOLS = ["page_info", "run_js"]
 
+# Canned replies are deliberately markdown-rich to exercise the panel's
+# rendering (D-024): headings, bold, lists, inline code, fenced code.
 CANNED = [
-    "Hello! I'm the fake agent — a canned model for testing. Try "
-    "`list tools`, then `call page_info`, or `[usage 123]` for usage numbers.",
-    "I read your message. This reply is canned: no model, no keys, just "
-    "commands. `list tools` shows what's available, `call NAME key=value` "
-    "runs one, `[err]` triggers a failure.",
-    "Testing, testing. The panel, the bridge and the tool loop all work "
-    "against me — that's the point. `list tools` or `help` for options.",
-    "Nice turn! Each request here is stateless; the conversation lives in "
-    "the agent. Try `call run_js document.title` to exercise the bridge.",
+    "# Hello!\n\n"
+    "I'm the **fake agent** — a canned model for testing.\n\n"
+    "Try these:\n\n"
+    "- `list tools` — see what's available\n"
+    "- `call page_info mode=full` — run a tool\n"
+    "- `[usage 123]` — force usage numbers\n",
+    "## I read your message\n\n"
+    "This reply is *canned*: no model, no keys, just commands.\n\n"
+    "```sh\n"
+    "list tools\n"
+    "call run_js code=\"document.title\"\n"
+    "```\n\n"
+    "And `[err]` triggers a failure.",
+    "### Testing, testing\n\n"
+    "The panel, the bridge and the tool loop all work against me — "
+    "that's the **point**.\n\n"
+    "1. `list tools` or `help` for options\n"
+    "2. `call NAME key=value` to run one\n"
+    "3. watch the tool result come back\n",
+    "**Nice turn!** Each request here is stateless; the conversation "
+    "lives in the agent.\n\n"
+    "Try `call run_js code=\"document.title\"` to exercise the bridge — "
+    "or ask me to *continue from another page* (D-025).",
 ]
 
 HELP = (

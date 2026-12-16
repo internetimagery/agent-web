@@ -35,6 +35,19 @@
   .msg { max-width: 85%; padding: 6px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
   .user  { align-self: flex-end; background: #2563eb; color: #fff; }
   .agent { align-self: flex-start; background: rgba(128,128,128,.18); }
+  /* Markdown rendering inside agent bubbles (D-024). User messages stay
+     plain text; the renderer escapes first, so only its own tags apply. */
+  .agent p { margin: 0 0 6px; }
+  .agent p:last-child { margin: 0; }
+  .agent h1, .agent h2, .agent h3, .agent h4 { margin: 8px 0 4px; font-size: 1em; }
+  .agent h1:first-child, .agent h2:first-child, .agent h3:first-child { margin-top: 0; }
+  .agent code { background: rgba(128,128,128,.25); padding: 1px 4px; border-radius: 4px;
+                font-family: ui-monospace, monospace; font-size: .92em; }
+  .agent pre { background: rgba(128,128,128,.25); padding: 6px 8px; border-radius: 6px;
+               overflow-x: auto; white-space: pre; margin: 6px 0; }
+  .agent pre code { background: none; padding: 0; }
+  .agent ul, .agent ol { margin: 4px 0; padding-left: 22px; }
+  .agent a { color: inherit; }
   .event { align-self: center; font-size: 11px; opacity: .6; font-family: ui-monospace, monospace; }
   form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid rgba(128,128,128,.3); }
   input[type=text] { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(128,128,128,.4); background: transparent; color: inherit; }
@@ -93,11 +106,58 @@ function setBusy(busy) {
   status.title = busy ? "thinking…" : "idle";
 }
 
-function add(cls, text) {
+// --- minimal markdown (D-024) -----------------------------------------
+// Hand-rolled, escape-first, no dependencies (CSP-friendly, no eval).
+// Applied to agent messages only. Supports: fenced code, inline code,
+// headings (#..####), bold, italic, links (http/https only), ul/ol.
+function esc(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function renderMarkdown(src) {
+  // 1. Fenced code blocks → placeholders (contents escaped verbatim).
+  const blocks = [];
+  src = src.replace(/```[\w-]*\n([\s\S]*?)```/g, (_, code) => {
+    blocks.push("<pre><code>" + esc(code) + "</code></pre>");
+    return "\u0000B" + (blocks.length - 1) + "\u0000";
+  });
+  // 2. Escape everything else, then inline passes (code before emphasis).
+  let out = esc(src);
+  out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+  out = out.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  out = out.replace(/_([^_\n]+)_/g, "<em>$1</em>");
+  // 3. Block level.
+  const html = [];
+  let list = null;      // "ul" | "ol" | null
+  let para = [];
+  const flushPara = () => { if (para.length) { html.push("<p>" + para.join("<br>") + "</p>"); para = []; } };
+  const closeList = () => { if (list) { html.push("</" + list + ">"); list = null; } };
+  for (const line of out.split("\n")) {
+    const block = line.match(/^\u0000B(\d+)\u0000$/);
+    if (block) { flushPara(); closeList(); html.push(blocks[+block[1]]); continue; }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h) { flushPara(); closeList(); const n = h[1].length; html.push(`<h${n}>${h[2]}</h${n}>`); continue; }
+    const ul = line.match(/^\s*[-*]\s+(.*)$/);
+    if (ul) { flushPara(); if (list !== "ul") { closeList(); html.push("<ul>"); list = "ul"; } html.push("<li>" + ul[1] + "</li>"); continue; }
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (ol) { flushPara(); if (list !== "ol") { closeList(); html.push("<ol>"); list = "ol"; } html.push("<li>" + ol[1] + "</li>"); continue; }
+    if (!line.trim()) { flushPara(); closeList(); continue; }
+    para.push(line);
+  }
+  flushPara(); closeList();
+  return html.join("");
+}
+
+function add(cls, text, isMarkdown = false) {
   document.getElementById("empty")?.remove();
   const el = document.createElement("div");
   el.className = "msg " + cls;
-  el.textContent = text;
+  if (isMarkdown) el.innerHTML = renderMarkdown(text);
+  else el.textContent = text;
   log.appendChild(el);
   log.scrollTop = log.scrollHeight;
   return el;
@@ -109,15 +169,22 @@ function onEvent(json) {
     case "message": {
       // Fill the open "…" placeholder from turn_started if there is one.
       const open = [...log.children].reverse().find(el => el.dataset.open);
-      if (open && open.textContent === "…") open.textContent = ev.text;
-      else add("agent", ev.text);
+      if (open && open.textContent === "…") { open.innerHTML = renderMarkdown(ev.text); open.dataset.raw = ev.text; }
+      else add("agent", ev.text, true);
       break;
     }
     case "delta": {
-      // append streaming deltas to the last agent bubble if it is still open
+      // Streaming deltas: accumulate the raw text and re-render (D-024).
       const last = log.lastElementChild;
-      if (last?.classList.contains("agent") && last.dataset.open) last.textContent += ev.text;
-      else { const el = add("agent", ev.text); el.dataset.open = "1"; }
+      if (last?.classList.contains("agent") && last.dataset.open) {
+        last.dataset.raw = (last.dataset.raw || "") + ev.text;
+        last.innerHTML = renderMarkdown(last.dataset.raw);
+        log.scrollTop = log.scrollHeight;
+      } else {
+        const el = add("agent", ev.text, true);
+        el.dataset.open = "1";
+        el.dataset.raw = ev.text;
+      }
       break;
     }
     case "turn_started": { const el = add("agent", "…"); el.dataset.open = "1"; break; }

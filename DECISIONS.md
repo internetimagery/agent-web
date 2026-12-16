@@ -363,12 +363,17 @@ Shell-ish commands in the user's text (faster to type than prose):
 Canned replies suggest the next commands to try, so the test loop is
 self-documenting in the panel.
 
-This is the default "test provider" for development; the real provider
-choice stays open (D-006). The P2a provider adapter (oi-kit Provider →
+Canned replies are deliberately markdown-rich (headings, bold, lists,
+fenced code) to exercise the panel's D-024 rendering end-to-end.
+
+This is the default "test provider" for development — P2a hardcodes the
+wasm provider to it (baseUrl default `http://127.0.0.1:8790/v1`,
+model `fake-model`; `config.baseUrl`/`config.model` override per
+D-013). The real provider choice stays open (D-006). The P2a provider adapter (oi-kit Provider →
 fetch to `/v1/chat/completions` using `config {model, baseUrl}` from
 D-013) makes the fake server reachable, so P2 becomes "swap baseUrl".
 
-## D-023 — Settings page scope (PROPOSED — not yet accepted)
+## D-023 — Settings page scope (DEFERRED — user 2026-12-16: settings kicked down the road; provider stays hardcoded to the fake endpoint, D-022. Design below remains the proposal for when it returns.)
 
 Settings live **in-panel**: a gear in the app.html header swaps the chat
 view for a settings view (same origin, no navigation, no new page).
@@ -395,7 +400,7 @@ view for a settings view (same origin, no navigation, no new page).
 API keys never leave the iframe origin (localStorage, per D-005/P3);
 the page context never sees them.
 
-## D-024 — Panel size + markdown rendering (PROPOSED — not yet accepted)
+## D-024 — Panel size + markdown rendering (accepted; implemented 2026-12-16)
 
 - **Panel size**: default grows from 380×520 to **480×680**; explicit
   drag-resize handle on the top-left corner deferred ("later if asked"
@@ -410,7 +415,7 @@ the page context never sees them.
   monospace detail blocks. Deltas re-render the in-flight message
   (throttled) or accumulate then render on `message`.
 
-## D-025 — Multiple conversations: Conversation objects, localStorage store, cross-tab locks, unload guard (PROPOSED — not yet accepted)
+## D-025 — Multiple conversations: Conversation objects, localStorage store, cross-tab locks, unload guard (accepted — design signed off 2026-12-16, testable against the fake endpoint; implementation lands in P3)
 
 Amends D-002/D-010 (API) and D-003 (events); implements D-005's
 per-conversation keying. P3 scope, but the API shape is decided here

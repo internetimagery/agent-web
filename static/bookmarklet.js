@@ -152,7 +152,7 @@ const DEFAULT_TOOLS = [
 
   const openPopup = () => {
     removeToast();
-    const w = window.open(HOST + "/app.html", "agent-web-popup", "width=420,height=640");
+    const w = window.open(HOST + "/app.html", "agent-web-popup", "width=480,height=680");
     if (w) {
       state.win = w;
       state.mode = "popup";
@@ -198,7 +198,7 @@ const DEFAULT_TOOLS = [
   frame.id = IFRAME_ID;
   frame.src = HOST + "/app.html";
   frame.style.cssText =
-    "position:fixed;bottom:12px;right:12px;width:380px;height:520px;" +
+    "position:fixed;bottom:12px;right:12px;width:480px;height:680px;" +
     "z-index:2147483647;border:1px solid #888;border-radius:12px;" +
     "box-shadow:0 8px 32px rgba(0,0,0,.35);background:transparent;";
   document.body.appendChild(frame);

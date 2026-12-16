@@ -1,8 +1,8 @@
-//! The first-pass provider: the scripted fake, behind oi-kit's `Provider`
-//! trait using oi-kit's own OpenAI chat format (same assembly as
-//! durable-oi's `OpenAiChat`, minus the journal). The real provider
-//! (OpenRouter or a proxy Worker — D-006, still open) replaces this in P2
-//! without touching anything above it.
+//! The scripted fake provider, behind oi-kit's `Provider` trait using
+//! oi-kit's own OpenAI chat format (same assembly as durable-oi's
+//! `OpenAiChat`, minus the journal). Used on host targets (tests) and as
+//! the fallback story; the HTTP provider (`openai_provider`, P2a) is what
+//! wasm builds use.
 
 use async_trait::async_trait;
 use oi_kit_provider_types::base::{stream_from_single_message, MessageStream, Provider};
