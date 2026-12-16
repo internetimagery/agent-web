@@ -257,6 +257,29 @@ crates/agent-web-wasm/src/
   the pinned crate); check feature flags for wasm32 before committing
   to either (cf. D-016/D-018 toolchain constraints).
 
+Family survey (2026-12-16, reference checkout) — what else is out there:
+
+- **Already in use**: `oi-kit-agent` (StateMachine, inference, tool),
+  `oi-kit-provider-types` (Provider trait, conversation, `maybe_send`).
+- **Worth adopting later**:
+  - `oi-kit-agent::tool_approval` + `provider-types::permission`
+    (`Permission::{AlwaysAllow, AllowOnce, Cancel}`) — our confirm flow
+    is hand-rolled in bridge.rs today; P4's allow-always-per-(site,tool)
+    should evaluate this before inventing more.
+  - `oi-kit-agent::steer` — queued user guidance between model/tool
+    turns; candidate to upgrade the panel's stop button to steer.
+  - `provider-types::{context_limit, retry, request_log}` — provider
+    adapter utilities; context_limit pairs with compaction above.
+  - `oi-kit-providers::declarative` — provider definitions as data;
+    speculative fit for the settings page (user-defined providers),
+    worth a look before hand-rolling provider config (D-023).
+- **Not a fit (v1)**: `oi-kit-bindings` (Python/Kotlin uniffi),
+  `oi-kit-local-inference` + `oi-kit-download-manager` (native local
+  model execution, tokio/fs — not browser), `oi-kit-providers`'
+  server-side adapters (anthropic/azure/databricks/google — CORS and
+  keys are D-006's problem), `browser_live_transport` (WebRTC audio —
+  only if voice ever lands).
+
 ### 2.7 Phases (unchanged order, pillar-tagged)
 - **P1** oi-kit integration, fake provider, wasm build pipeline.
   *(Pillar 1+2)* — **first pass done**: real StateMachine over an
@@ -278,7 +301,8 @@ crates/agent-web-wasm/src/
   proposed: Conversation objects, cross-tab locks, unload guard) +
   settings UI (D-023: in-panel gear view, provider presets, user tools
   JSON, per-conversation tool toggles). *(Pillar 2+3)*
-- **P4** page tools polish (allow-always per site), subagent. *(Pillar 2+3)*
+- **P4** page tools polish (allow-always per site — evaluate oi-kit's
+  `tool_approval`/`permission` first), subagent. *(Pillar 2+3)*
 - **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*
 
 ---
