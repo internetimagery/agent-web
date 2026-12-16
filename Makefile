@@ -2,12 +2,13 @@
 
 PORT ?= 8787
 HTTPS_PORT ?= 8443
+FAKE_PORT ?= 8790
 PKG_DIR := $(CURDIR)/static/pkg
 DOCKER_IMAGE ?= agent-web-wasm-build
 CACHE_DIR := $(CURDIR)/.docker-cache
 CERT_DIR := $(CACHE_DIR)/certs
 
-.PHONY: setup build build-native image serve serve-https dev test bookmarklet clean
+.PHONY: setup build build-native image serve serve-https fake-provider dev test bookmarklet clean
 
 setup:
 	@scripts/bootstrap.sh
@@ -41,6 +42,12 @@ serve:
 serve-https:
 	@scripts/make-cert.sh
 	python3 scripts/serve.py --port $(HTTPS_PORT) --tls-cert $(CERT_DIR)/cert.pem --tls-key $(CERT_DIR)/key.pem
+
+## Fake OpenAI-compatible provider (D-022): canned responses, keyword
+## tool calls ([tool], [usage N], [err]), SSE streaming, CORS *.
+## Point the agent's config baseUrl at http://127.0.0.1:$(FAKE_PORT)/v1.
+fake-provider:
+	python3 scripts/fake_openai.py --port $(FAKE_PORT)
 
 ## Serve + reminder to rebuild in another shell after `make build`.
 dev: serve

@@ -135,6 +135,9 @@ working local system (server + built wasm). No tribal knowledge.
   - `make serve-https` → same on :8443 with a self-signed localhost cert
     (`.docker-cache/certs/`, stdlib ssl only; D-020) — needed because
     https host pages block http iframes as mixed content
+  - `make fake-provider` → `scripts/fake_openai.py` on :8790 (D-022):
+    OpenAI-compatible canned model, keyword tool calls (`[tool]`,
+    `[usage N]`, `[err]`), SSE, CORS *
   - `make dev`     → serve + rebuild-on-change loop
   - `make test`    → cargo test (native) + wasm tests when toolchain present
   - `make bookmarklet` → minify `static/bookmarklet.js` → printable
@@ -245,8 +248,13 @@ crates/agent-web-wasm/src/
   zstd-sys constraint (D-016/D-018); artifacts committed per D-014.
   **P1 complete** (2026-12-16), validated end-to-end in a real browser
   on github.com and meshllm.cloud (iframe + popup modes).
+- **P2a** OpenAI-compatible provider adapter: oi-kit `Provider` trait →
+  fetch to `/v1/chat/completions` with `config {model, baseUrl}` (D-013);
+  validated against `make fake-provider` (D-022) so P2 = "swap baseUrl".
 - **P2** real provider + streaming deltas/usage. *(Pillar 2)*
-- **P3** localStorage/IndexedDB persistence + settings UI wiring. *(Pillar 2+3)*
+- **P3** localStorage/IndexedDB persistence + settings UI (scope proposed
+  in D-023: in-panel gear view, provider presets, user tools JSON,
+  per-conversation tool toggles). *(Pillar 2+3)*
 - **P4** page tools polish (allow-always per site), subagent. *(Pillar 2+3)*
 - **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*
 
@@ -278,15 +286,18 @@ The user's journey is three moments; design each one.
   Currently the fake model needs no onboarding at all.
 
 ### 3.3 Daily-use moment (the panel)
-- DONE: floating panel, bottom-right, 380×520 (fixed in v1; resizable
-  later if asked). Chat stream with deltas, tool-activity lines
-  (`tool → run_js(...)`), **confirmation dialog** with allow/deny
-  (allow-always is P4), stop button, empty-state hint.
+- DONE: floating panel, bottom-right, 380×520 → proposed **480×680**
+  (D-024, proposed); resizable later if asked. Chat stream with deltas,
+  tool-activity lines (`tool → run_js(...)`), **confirmation dialog**
+  with allow/deny (allow-always is P4), stop button, empty-state hint.
 - DONE: status dot — grey idle / pulsing amber thinking.
 - DONE (UX): app body uses `background: Canvas` and the frame is
   transparent, so dark host pages get no white flash (0ecfd6f).
-- REMAINING: gear → settings (provider, model, key, clear conversation,
-  about) — P3; `?debug=1` raw event stream — dev aid, not built.
+- REMAINING: gear → in-panel settings view (provider, model, key, user
+  tools, per-conversation tool toggles, clear conversation, about) — P3,
+  scope proposed in D-023; markdown rendering of assistant messages
+  (hand-rolled, escape-first, no deps) — proposed in D-024;
+  `?debug=1` raw event stream — dev aid, not built.
 
 ### 3.4 What the agent is told about the page (context policy)
 - **Auto-injected every turn** (no tool round-trip): page URL, title,

@@ -336,3 +336,65 @@ welcome page"), the single page was split (c791936) and then UX-polished
 
 D-012's "index.html is the product panel" and its `?debug=1` idea are
 superseded; the debug view, if ever built, belongs to app.html.
+
+## D-022 — Fake OpenAI-compatible server as the dev provider (accepted)
+
+For end-to-end testing without API keys or CORS gambles, the repo ships
+`scripts/fake_openai.py` (stdlib only, `make fake-provider`, port 8790 /
+`FAKE_PORT`): an OpenAI-compatible `POST /v1/chat/completions` (stream
+and non-stream), `GET /v1/models`, CORS `*`. Replies are canned, but
+keywords in the user's text drive the interesting paths:
+
+- `[tool]` / `[tool NAME]` → `tool_calls` reply (default `page_info`),
+  exercising the full tool loop through the page bridge;
+- a follow-up request whose last message is a `tool` result → canned
+  summary of that result (exercises tool_result → next inference);
+- `[usage N]` → usage numbers use N as prompt_tokens;
+- `[err]` → HTTP 500 (exercises turn_error in the panel).
+
+This is the default "test provider" for development; the real provider
+choice stays open (D-006). The P2a provider adapter (oi-kit Provider →
+fetch to `/v1/chat/completions` using `config {model, baseUrl}` from
+D-013) makes the fake server reachable, so P2 becomes "swap baseUrl".
+
+## D-023 — Settings page scope (PROPOSED — not yet accepted)
+
+Settings live **in-panel**: a gear in the app.html header swaps the chat
+view for a settings view (same origin, no navigation, no new page).
+
+1. **Provider**: preset list — *Fake (test provider)* selected by
+   default in dev (baseUrl `http://127.0.0.1:8790/v1`, model
+   `fake-model`); *OpenAI-compatible custom* (baseUrl + model + optional
+   key); Anthropic later, pending D-006. Stored as
+   `{providerId, baseUrl, model, apiKey?}`.
+2. **User tools**: the user pastes/edits tool definitions as JSON (the
+   D-015 schema, minus `source` — page-context tools can't be defined
+   from the panel; these are *future* host-less or bridge-backed
+   definitions, v1 scope may be display + persistence only). Stored in
+   iframe-origin localStorage; merged with host tools at `start()`
+   under D-015 collision rules (host wins, user tool renamed/skipped
+   with a notice).
+3. **Per-conversation tool toggles**: a collapsible list of all tools
+   available this conversation with checkboxes; disabled tools are not
+   offered to the model (filtered at start/send), re-checkable anytime.
+   Not persisted across conversations (conversation-scoped by design).
+4. **Danger zone**: clear conversation (wipes history, keeps settings).
+5. **About**: version, links, the trust blurb from index.html.
+
+API keys never leave the iframe origin (localStorage, per D-005/P3);
+the page context never sees them.
+
+## D-024 — Panel size + markdown rendering (PROPOSED — not yet accepted)
+
+- **Panel size**: default grows from 380×520 to **480×680**; explicit
+  drag-resize handle on the top-left corner deferred ("later if asked"
+  stays true). Bookmarklet frame/popup open sizes follow suit.
+- **Markdown**: hand-rolled minimal renderer in app.html, **no
+  dependencies** (keeps the bookmarklet surface small and CSP-friendly —
+  no eval, no external scripts). Escape-first (all HTML escaped), then
+  a small pass over: fenced code blocks, inline code, bold, italic,
+  links (http/https only, `target=_blank rel=noopener`), unordered/
+  ordered lists, headings. Applied to **assistant messages only** —
+  user messages render as plain escaped text, tool results stay in
+  monospace detail blocks. Deltas re-render the in-flight message
+  (throttled) or accumulate then render on `message`.
