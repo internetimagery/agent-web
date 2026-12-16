@@ -15,6 +15,8 @@
 //! agent.reply(id, allow);       // answer a `confirm` event (tool approval)
 //! agent.history();              // -> JSON string: the conversation, lossless
 //! agent.loadHistory(json);      // restore a persisted conversation (D-025)
+//! agent.shell(command);         // -> string: run a command in the agent's
+//!                               //    in-browser shell over the VFS (D-027)
 //! ```
 //!
 //! Everything else (provider, session state, the state machine) is
@@ -41,6 +43,7 @@ use bridge::{Approvals, Bridge, PageTools};
 use glue::openai_provider::{OpenAiProvider, DEFAULT_BASE_URL};
 #[cfg(not(target_arch = "wasm32"))]
 use glue::provider::FakeProvider;
+use glue::shell::{ShellSession, ShellTools};
 use glue::store::{Listener, Runtime, SendSync, Session, Store, Effect};
 
 use anyhow::Result;
@@ -60,8 +63,12 @@ use tokio_util::sync::CancellationToken;
 const MAX_PASSES: usize = 200;
 
 const DEFAULT_SYSTEM_PROMPT: &str = "You are agent-web, an assistant running in the \
-user's browser. You can use the provided tools to read and act on the page. Be \
-concise. When a tool's result matters, quote the parts you relied on.";
+user's browser. You can use the provided tools to read and act on the page. You also \
+have a `shell` tool: a small in-browser shell over a virtual filesystem that persists \
+across turns (builtins: echo, pwd, cd, ls, cat, mkdir, rm, write, true, false, source; \
+no `>` redirection — use `write <path> <words...>` to save files). Use the shell to \
+take notes, stage text, and run multi-step commands. Be concise. When a tool's result \
+matters, quote the parts you relied on.";
 
 /// The system prompt as an oi-kit operation (D-013: the host may replace it).
 pub struct SystemPromptOp(pub String);
@@ -129,6 +136,8 @@ struct Inner {
     bridge: Arc<Bridge>,
     approvals: Arc<Approvals>,
     model: ModelConfig,
+    /// The brush shell + VFS (D-027), behind the built-in `shell` tool.
+    shell: Arc<ShellSession>,
     busy: Mutex<bool>,
     cancel: Mutex<Option<CancellationToken>>,
 }
@@ -162,25 +171,36 @@ async fn run_turn_inner(inner: &Arc<Inner>, text: &str) -> Result<()> {
     inner.store.push_user(text);
     inner.store.emit(json!({"type": "turn_started"}));
 
-    // Machine assembly: system prompt, host tools, inference last.
+    // Machine assembly: system prompt, tools, inference last. The built-in
+    // `shell` tool (D-027) is always offered; a host page tool named
+    // `shell` wins instead (oi-kit bails on duplicate tool names across
+    // providers, so the host is never shadowed).
     let mut steps: Vec<Step<Session, Effect>> = Vec::new();
     steps.push(Step::Operation(Arc::new(SystemPromptOp(inner.system_prompt.clone()))));
+    let emit: Listener = {
+        // The store's listener, for tool_call/tool_result/confirm events.
+        let store = inner.store.clone();
+        Arc::new(move |event: serde_json::Value| store.emit(event))
+    };
+    let mut tool_op = ToolOperation::<Session>::new();
+    let host_has_shell = inner.tools.iter().any(|def| def.name == "shell");
+    if !host_has_shell {
+        tool_op = tool_op.with_provider(Arc::new(ShellTools::new(
+            inner.shell.clone(),
+            emit.clone(),
+        )));
+    }
     if !inner.tools.is_empty() {
         let page_tools = PageTools::new(
             inner.tools.clone(),
             inner.page_hostname.clone(),
             inner.bridge.clone(),
             inner.approvals.clone(),
-            {
-                // The store's listener, for tool_call/tool_result/confirm events.
-                let store = inner.store.clone();
-                Arc::new(move |event: serde_json::Value| store.emit(event))
-            },
+            emit,
         );
-        steps.push(Step::Operation(Arc::new(
-            ToolOperation::<Session>::new().with_provider(Arc::new(page_tools)),
-        )));
+        tool_op = tool_op.with_provider(Arc::new(page_tools));
     }
+    steps.push(Step::Operation(Arc::new(tool_op)));
     steps.push(Step::Inference(Arc::new(InferenceRunner::<Session, Effect>::new(
         inner.provider.clone(),
         inner.model.clone(),
@@ -285,9 +305,22 @@ impl Agent {
     pub fn load_history(&self, json: &str) -> Result<(), JsValue> {
         self.load_history_inner(json).map_err(|e| JsValue::from_str(&e.to_string()))
     }
+
+    /// Run one command in the agent's shell (D-027): the interactive
+    /// terminal's entry point, and the same shell the `shell` tool drives.
+    /// Returns stdout, then stderr, then `[exit N]` when non-zero.
+    pub fn shell(&self, command: &str) -> Result<String, JsValue> {
+        self.shell_inner(command).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
 }
 
 impl Agent {
+    /// The shell path without the wasm-bindgen error type, so host tests
+    /// (no JS runtime) can drive it.
+    pub fn shell_inner(&self, command: &str) -> Result<String> {
+        let output = self.inner.shell.run(command).map_err(anyhow::Error::msg)?;
+        Ok(output.format())
+    }
     /// The load path without the wasm-bindgen error type, so host tests
     /// (no JS runtime) can drive it.
     pub fn load_history_inner(&self, json: &str) -> Result<()> {
@@ -390,6 +423,7 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
             bridge,
             approvals: Arc::new(Approvals::new()),
             model: model_config(&config),
+            shell: Arc::new(ShellSession::new()),
             busy: Mutex::new(false),
             cancel: Mutex::new(None),
         }),
@@ -416,6 +450,7 @@ mod tests {
             bridge: Arc::new(Bridge::new()),
             approvals: Arc::new(Approvals::new()),
             model: model_config(&None),
+            shell: Arc::new(ShellSession::new()),
             busy: Mutex::new(false),
             cancel: Mutex::new(None),
         });
@@ -539,5 +574,44 @@ mod tests {
         assert!(bridge::validate_tools(&[def("ok_name-1")]).is_ok());
         assert!(bridge::validate_tools(&[def("ok"), def("ok")]).is_err());
         assert!(bridge::validate_tools(&[def("bad name")]).is_err());
+    }
+
+    /// D-027: the terminal's path — `agent.shell` runs commands against
+    /// the session VFS, and files persist across commands.
+    #[test]
+    fn shell_tool_runs_commands() {
+        let (inner, _events) = harness(Vec::new());
+        let agent = Agent { inner };
+        let out = agent.shell_inner("echo hello from the shell").unwrap();
+        assert_eq!(out, "hello from the shell\n");
+        agent.shell_inner("write note.txt remember me").unwrap();
+        assert_eq!(agent.shell_inner("cat note.txt").unwrap(), "remember me");
+        let failing = agent.shell_inner("false").unwrap();
+        assert!(failing.contains("[exit 1]"), "{failing}");
+    }
+
+    /// D-027: a host page tool named `shell` replaces the built-in one
+    /// (oi-kit bails on duplicate tool names across providers, so the
+    /// built-in must step aside rather than collide).
+    #[test]
+    fn host_shell_tool_wins_over_builtin() {
+        let mut parameters = std::collections::HashMap::new();
+        parameters.insert(
+            "x".into(),
+            ToolParam { kind: "string".into(), description: "x".into(), required: true },
+        );
+        let shell_def = ToolDef {
+            name: "shell".into(),
+            description: "host shell".into(),
+            source: "return `host`;".into(),
+            parameters,
+            hosts: Vec::new(),
+            requires_permission: false,
+            timeout: None,
+        };
+        let (inner, _events) = harness(vec![shell_def]);
+        // Collecting tools across providers is where a duplicate would
+        // bail; a completed turn proves the built-in stood down.
+        futures::executor::block_on(run_turn(&inner, "anything")).unwrap();
     }
 }

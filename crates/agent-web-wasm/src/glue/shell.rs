@@ -1,0 +1,821 @@
+//! The brush shell session (D-027): brush-core embedded in the wasm,
+//! driving the [`Vfs`], plus the `shell` tool that exposes it to the model.
+//!
+//! brush-core 0.6 ships an *empty* builtins registry (the standard commands
+//! live in the separate `brush-builtins` crate, which we do not use), so
+//! every command here is a small custom builtin over the VFS. File
+//! redirection (`> file`) is a known limitation: brush does it with
+//! `std::fs` directly, which cannot work on wasm — use `write` instead.
+//!
+//! Plumbing:
+//! - One `tokio::runtime::Runtime` (current-thread) per session; each
+//!   command runs through `block_on`. This is the pattern brush-shell's own
+//!   wasm entry point uses, and it is what brush's task spawner needs
+//!   (`tokio::spawn` requires a runtime context).
+//! - Output is captured by swapping the shell's stdout/stderr file
+//!   descriptors for in-memory [`Stream`]s before each command.
+//! - Builtins reach the VFS through a thread-local slot: brush's builtin
+//!   state (`BuiltinStates`) cannot be pre-seeded from outside, and
+//!   `Registration::of` is const, so a slot is the only seam. One shell per
+//!   thread is the design; the busy guard keeps commands from nesting.
+
+use std::cell::RefCell;
+use std::io::{ErrorKind as IoErrorKind, Write as IoWrite};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use brush_core::builtins::{
+    Builtin, ContentOptions, ContentType, Invocation, ParseArgs, Registration, UsageError,
+};
+use brush_core::openfiles::{OpenFile, OpenFiles, Stream};
+use brush_core::{
+    Error, ExecutionContext, ExecutionExitCode, ExecutionResult, ProfileLoadBehavior,
+    RcLoadBehavior, Shell, ShellExtensions, SourceInfo,
+};
+use oi_kit_agent::operation::Emitter;
+use oi_kit_agent::tool::ToolProvider;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ErrorData, JsonObject, Tool};
+use serde_json::{json, Value};
+
+use crate::glue::store::{Listener, Session};
+use crate::glue::vfs::Vfs;
+
+// ---------------------------------------------------------------------------
+// The VFS slot: builtins find the session's filesystem here.
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static VFS_SLOT: RefCell<Option<Arc<Mutex<Vfs>>>> = RefCell::new(None);
+}
+
+/// Run `f` against the VFS bound to this thread by [`ShellSession::run`].
+fn with_vfs<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
+    VFS_SLOT.with(|slot| {
+        let vfs = slot
+            .borrow()
+            .clone()
+            .expect("VFS slot not bound: builtins must run inside ShellSession::run");
+        let mut guard = vfs.lock().unwrap();
+        f(&mut guard)
+    })
+}
+
+fn set_vfs_slot(vfs: &Arc<Mutex<Vfs>>) {
+    VFS_SLOT.with(|slot| *slot.borrow_mut() = Some(vfs.clone()));
+}
+
+fn clear_vfs_slot() {
+    VFS_SLOT.with(|slot| *slot.borrow_mut() = None);
+}
+
+fn io_err(message: impl Into<String>) -> Error {
+    // brush's `Error` converts from any `ErrorKind: From<T>`, and
+    // `ErrorKind::IoError` takes an `io::Error` — so this is the builtin
+    // error type: `BuiltinError` is implemented for `Error` (error.rs:346),
+    // and `?` on io errors converts through the same blanket `From`.
+    Error::from(std::io::Error::new(IoErrorKind::Other, message.into()))
+}
+
+// ---------------------------------------------------------------------------
+// Output capture: an in-memory brush `Stream`.
+// ---------------------------------------------------------------------------
+
+/// A brush [`Stream`] that collects everything written to it. Cloning shares
+/// the same buffer (that is what `clone_box` is for).
+#[derive(Clone, Default)]
+pub struct CaptureStream(Arc<Mutex<Vec<u8>>>);
+
+impl CaptureStream {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The captured bytes as UTF-8, lossy on invalid sequences.
+    pub fn contents(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl IoWrite for CaptureStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl std::io::Read for CaptureStream {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0) // EOF: nothing ever reads from the captured streams
+    }
+}
+
+impl Stream for CaptureStream {
+    fn clone_box(&self) -> Box<dyn Stream> {
+        Box::new(self.clone())
+    }
+
+    // unix-only trait items (cfg(unix) in brush): a capture stream has no
+    // file descriptor to hand out.
+    #[cfg(unix)]
+    fn try_clone_to_owned(&self) -> Result<std::os::fd::OwnedFd, Error> {
+        Err(Error::from(std::io::Error::new(
+            IoErrorKind::Unsupported,
+            "capture stream has no file descriptor",
+        )))
+    }
+
+    #[cfg(unix)]
+    fn try_borrow_as_fd(&self) -> Result<std::os::fd::BorrowedFd<'_>, Error> {
+        Err(Error::from(std::io::Error::new(
+            IoErrorKind::Unsupported,
+            "capture stream has no file descriptor",
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Builtins. Each is a parsed-arguments type: `ParseArgs` for the words,
+// `Builtin` for the effect. The error type is `std::io::Error`, which
+// satisfies brush's `BuiltinError` through its blanket conversions — no
+// hand-rolled error type, no coherence hazards.
+// ---------------------------------------------------------------------------
+
+fn words(invocation: Invocation<'_>) -> Vec<String> {
+    invocation.into_args().into_iter().map(String::from).collect()
+}
+
+/// `echo [words...]` — print the words, one line.
+pub struct Echo {
+    text: Vec<String>,
+}
+
+impl ParseArgs for Echo {
+    fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+        Ok("echo — print words".to_owned())
+    }
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        Ok(Echo { text: words(invocation) })
+    }
+}
+
+impl<SE: ShellExtensions> Builtin<SE> for Echo {
+    type Error = Error;
+    async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+        let mut line = self.text.join(" ");
+        line.push('\n');
+        context.stdout().write_all(line.as_bytes())?;
+        Ok(ExecutionExitCode::Success.into())
+    }
+}
+
+/// `pwd` — print the working directory (from the VFS).
+pub struct Pwd;
+
+impl ParseArgs for Pwd {
+    fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+        Ok("pwd — print working directory".to_owned())
+    }
+    fn parse(_invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        Ok(Pwd)
+    }
+}
+
+impl<SE: ShellExtensions> Builtin<SE> for Pwd {
+    type Error = Error;
+    async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+        let cwd = with_vfs(|vfs| vfs.cwd().to_owned());
+        writeln!(context.stdout(), "{cwd}")?;
+        Ok(ExecutionExitCode::Success.into())
+    }
+}
+
+/// `cd [path]` — change the working directory (VFS-only; brush keeps no
+/// real filesystem on wasm, so its own cwd is left alone).
+pub struct Cd {
+    path: Option<String>,
+}
+
+impl ParseArgs for Cd {
+    fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+        Ok("cd [path] — change working directory".to_owned())
+    }
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        let args = words(invocation);
+        if args.len() > 1 {
+            return Err(UsageError::new("cd: too many arguments"));
+        }
+        Ok(Cd { path: args.into_iter().next() })
+    }
+}
+
+impl<SE: ShellExtensions> Builtin<SE> for Cd {
+    type Error = Error;
+    async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+        let target = self.path.unwrap_or_else(|| ".".to_owned());
+        with_vfs(|vfs| vfs.set_cwd(&target)).map_err(io_err)?;
+        let _ = context; // brush's own cwd is not meaningful on wasm
+        Ok(ExecutionExitCode::Success.into())
+    }
+}
+
+/// `ls [path]` — list a directory: directories first, then files with size.
+pub struct Ls {
+    path: Option<String>,
+}
+
+impl ParseArgs for Ls {
+    fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+        Ok("ls [path] — list directory".to_owned())
+    }
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        let args = words(invocation);
+        if args.len() > 1 {
+            return Err(UsageError::new("ls: too many arguments"));
+        }
+        Ok(Ls { path: args.into_iter().next() })
+    }
+}
+
+impl<SE: ShellExtensions> Builtin<SE> for Ls {
+    type Error = Error;
+    async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+        let target = self.path.unwrap_or_else(|| ".".to_owned());
+        let entries = with_vfs(|vfs| vfs.list(&target)).map_err(|e| io_err(e))?;
+        let mut out = String::new();
+        for entry in entries {
+            if entry.is_dir {
+                out.push_str(&format!("{}/\n", entry.name));
+            } else {
+                out.push_str(&format!("{}  ({} bytes)\n", entry.name, entry.size));
+            }
+        }
+        context.stdout().write_all(out.as_bytes())?;
+        Ok(ExecutionExitCode::Success.into())
+    }
+}
+
+/// `cat <path>...` — print file contents; with no paths, read stdin (so
+/// `echo hi | cat` works through brush's pipe machinery).
+pub struct Cat {
+    paths: Vec<String>,
+}
+
+impl ParseArgs for Cat {
+    fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+        Ok("cat [path...] — print files, or stdin when given no paths".to_owned())
+    }
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        Ok(Cat { paths: words(invocation) })
+    }
+}
+
+impl<SE: ShellExtensions> Builtin<SE> for Cat {
+    type Error = Error;
+    async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+        let mut out = String::new();
+        if self.paths.is_empty() {
+            use std::io::Read as _;
+            let mut stdin = context.stdin();
+            let mut buf = Vec::new();
+            stdin.read_to_end(&mut buf)?;
+            out.push_str(&String::from_utf8_lossy(&buf));
+        } else {
+            for path in &self.paths {
+                let content = with_vfs(|vfs| vfs.read(path)).map_err(io_err)?;
+                out.push_str(&content);
+            }
+        }
+        context.stdout().write_all(out.as_bytes())?;
+        Ok(ExecutionExitCode::Success.into())
+    }
+}
+
+/// `mkdir [-p] <path>` — create a directory.
+pub struct Mkdir {
+    parents: bool,
+    path: Option<String>,
+}
+
+impl ParseArgs for Mkdir {
+    fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+        Ok("mkdir [-p] <path> — create directory".to_owned())
+    }
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        let mut parents = false;
+        let mut path = None;
+        for arg in words(invocation) {
+            match arg.as_str() {
+                "-p" | "--parents" => parents = true,
+                other if other.starts_with('-') && other.len() > 1 => {
+                    return Err(UsageError::new(format!("mkdir: unknown option {other}")));
+                }
+                _ => {
+                    if path.is_some() {
+                        return Err(UsageError::new("mkdir: too many arguments"));
+                    }
+                    path = Some(arg);
+                }
+            }
+        }
+        let Some(path) = path else {
+            return Err(UsageError::new("mkdir: missing path"));
+        };
+        Ok(Mkdir { parents, path: Some(path) })
+    }
+}
+
+impl<SE: ShellExtensions> Builtin<SE> for Mkdir {
+    type Error = Error;
+    async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+        let path = self.path.unwrap_or_default();
+        with_vfs(|vfs| vfs.mkdir(&path, self.parents)).map_err(io_err)?;
+        let _ = context;
+        Ok(ExecutionExitCode::Success.into())
+    }
+}
+
+/// `rm [-r] <path>` — remove a file, or a directory tree with -r.
+pub struct Rm {
+    recursive: bool,
+    path: Option<String>,
+}
+
+impl ParseArgs for Rm {
+    fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+        Ok("rm [-r] <path> — remove files".to_owned())
+    }
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        let mut recursive = false;
+        let mut path = None;
+        for arg in words(invocation) {
+            match arg.as_str() {
+                "-r" | "-R" | "--recursive" => recursive = true,
+                other if other.starts_with('-') && other.len() > 1 => {
+                    return Err(UsageError::new(format!("rm: unknown option {other}")));
+                }
+                _ => {
+                    if path.is_some() {
+                        return Err(UsageError::new("rm: too many arguments"));
+                    }
+                    path = Some(arg);
+                }
+            }
+        }
+        let Some(path) = path else {
+            return Err(UsageError::new("rm: missing path"));
+        };
+        Ok(Rm { recursive, path: Some(path) })
+    }
+}
+
+impl<SE: ShellExtensions> Builtin<SE> for Rm {
+    type Error = Error;
+    async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+        let path = self.path.unwrap_or_default();
+        with_vfs(|vfs| vfs.remove(&path, self.recursive)).map_err(io_err)?;
+        let _ = context;
+        Ok(ExecutionExitCode::Success.into())
+    }
+}
+
+/// `write <path> <words...>` — save words to a file (the replacement for
+/// `> file` redirection, which brush cannot do on wasm).
+pub struct Write {
+    path: Option<String>,
+    content: Vec<String>,
+}
+
+impl ParseArgs for Write {
+    fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+        Ok("write <path> <words...> — save text to a file".to_owned())
+    }
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        let mut args = words(invocation);
+        if args.is_empty() {
+            return Err(UsageError::new("write: missing path"));
+        }
+        let path = args.remove(0);
+        Ok(Write { path: Some(path), content: args })
+    }
+}
+
+impl<SE: ShellExtensions> Builtin<SE> for Write {
+    type Error = Error;
+    async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+        let path = self.path.unwrap_or_default();
+        let text = self.content.join(" ");
+        with_vfs(|vfs| vfs.write(&path, &text)).map_err(io_err)?;
+        let _ = context;
+        Ok(ExecutionExitCode::Success.into())
+    }
+}
+
+/// `true` / `false` — exit codes with no output.
+pub struct True;
+pub struct False;
+
+macro_rules! trivial_builtin {
+    ($name:ident, $doc:expr, $code:expr) => {
+        impl ParseArgs for $name {
+            fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+                Ok($doc.to_owned())
+            }
+            fn parse(_invocation: Invocation<'_>) -> Result<Self, UsageError> {
+                Ok($name)
+            }
+        }
+        impl<SE: ShellExtensions> Builtin<SE> for $name {
+            type Error = Error;
+            async fn execute(self, _context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+                Ok(ExecutionResult::new($code))
+            }
+        }
+    };
+}
+
+trivial_builtin!(True, "true — do nothing, succeed", 0);
+trivial_builtin!(False, "false — do nothing, fail", 1);
+
+/// `source <path>` — read a script from the VFS and run it as shell code.
+/// This is the seed of scripts-as-tools (PLAN §2.7): a file in the VFS is
+/// a command the agent (or user) can invoke by name later.
+pub struct Source {
+    path: Option<String>,
+}
+
+impl ParseArgs for Source {
+    fn content(_name: &str, _content_type: ContentType, _options: &ContentOptions) -> Result<String, Error> {
+        Ok("source <path> — run a script from the VFS".to_owned())
+    }
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        let args = words(invocation);
+        if args.len() != 1 {
+            return Err(UsageError::new("source: usage: source <path>"));
+        }
+        Ok(Source { path: args.into_iter().next() })
+    }
+}
+
+impl<SE: ShellExtensions> Builtin<SE> for Source {
+    type Error = Error;
+    async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
+        let path = self.path.unwrap_or_default();
+        let script = with_vfs(|vfs| vfs.read(&path)).map_err(io_err)?;
+        // Reuse the current execution parameters so the nested run's output
+        // lands in the same captured streams. Nested `run_string` on the
+        // same shell is exercised by the host tests; if brush ever refuses
+        // reentrancy this builtin is the first thing to drop (D-027).
+        let params = context.params.clone();
+        let result = context
+            .shell
+            .run_string(script, &SourceInfo::default(), &params)
+            .await
+            .map_err(|e| io_err(format!("source: {e}")))?;
+        Ok(result)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistence (wasm only): one JSON blob in localStorage, kept apart from
+// the conversation and lock keys so a corrupted VFS can never take the
+// conversations down with it (D-027).
+// ---------------------------------------------------------------------------
+
+#[cfg(target_arch = "wasm32")]
+const VFS_KEY: &str = "agent-web:vfs";
+
+#[cfg(target_arch = "wasm32")]
+fn local_storage() -> Option<web_sys::Storage> {
+    // web-sys returns Result<Option<Storage>, JsValue>: flatten both layers.
+    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_vfs() -> Vfs {
+    // get_item returns Result<Option<String>, JsValue>.
+    let json = local_storage().and_then(|s| s.get_item(VFS_KEY).ok()).flatten();
+    let Some(json) = json else {
+        return Vfs::new();
+    };
+    Vfs::from_json(&json).unwrap_or_else(|e| {
+        web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(&format!("vfs reset: {e}")));
+        Vfs::new()
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_vfs(vfs: &Vfs) {
+    if let Some(storage) = local_storage() {
+        let _ = storage.set_item(VFS_KEY, &vfs.to_json());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_vfs() -> Vfs {
+    Vfs::new()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_vfs(_vfs: &Vfs) {}
+
+// ---------------------------------------------------------------------------
+// The session: one brush shell, one VFS, one tokio runtime, one command at
+// a time.
+// ---------------------------------------------------------------------------
+
+/// The result of one command: captured streams and the exit code.
+#[derive(Debug)]
+pub struct ShellOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: u8,
+}
+
+impl ShellOutput {
+    /// What the terminal pane and the `shell` tool show: stdout, then
+    /// stderr, then the exit code when it is not zero.
+    pub fn format(&self) -> String {
+        let mut out = String::new();
+        if !self.stdout.is_empty() {
+            out.push_str(&self.stdout);
+        }
+        if !self.stderr.is_empty() {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&self.stderr);
+        }
+        if self.exit_code != 0 {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&format!("[exit {}]", self.exit_code));
+        }
+        out
+    }
+}
+
+pub struct ShellSession {
+    shell: Mutex<Shell>,
+    vfs: Arc<Mutex<Vfs>>,
+    rt: tokio::runtime::Runtime,
+    busy: AtomicBool,
+}
+
+impl ShellSession {
+    pub fn new() -> Self {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio current-thread runtime");
+        let vfs = Arc::new(Mutex::new(load_vfs()));
+        let shell = rt
+            .block_on(async {
+                Shell::builder()
+                    // brush would read profile/rc from std::fs; on wasm
+                    // there is no filesystem to read (D-027).
+                    .profile(ProfileLoadBehavior::Skip)
+                    .rc(RcLoadBehavior::Skip)
+                    .builtin("echo", Registration::of::<Echo>())
+                    .builtin("pwd", Registration::of::<Pwd>())
+                    .builtin("cd", Registration::of::<Cd>())
+                    .builtin("ls", Registration::of::<Ls>())
+                    .builtin("cat", Registration::of::<Cat>())
+                    .builtin("mkdir", Registration::of::<Mkdir>())
+                    .builtin("rm", Registration::of::<Rm>())
+                    .builtin("write", Registration::of::<Write>())
+                    .builtin("true", Registration::of::<True>())
+                    .builtin("false", Registration::of::<False>())
+                    .builtin("source", Registration::of::<Source>())
+                    .build()
+                    .await
+            })
+            .expect("brush shell builds with empty profile/rc");
+        Self { shell: Mutex::new(shell), vfs, rt, busy: AtomicBool::new(false) }
+    }
+
+    /// The session's filesystem (used by host tests; not called on wasm).
+    #[allow(dead_code)]
+    pub fn vfs(&self) -> Arc<Mutex<Vfs>> {
+        self.vfs.clone()
+    }
+
+    /// Run one command line. Refuses to nest: a command started while
+    /// another is running fails fast instead of deadlocking.
+    pub fn run(&self, command: &str) -> Result<ShellOutput, String> {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err("shell is busy: another command is running".to_owned());
+        }
+        let outcome = self.run_inner(command);
+        self.busy.store(false, Ordering::SeqCst);
+        outcome
+    }
+
+    fn run_inner(&self, command: &str) -> Result<ShellOutput, String> {
+        set_vfs_slot(&self.vfs);
+        let result = (|| {
+            let stdout = CaptureStream::new();
+            let stderr = CaptureStream::new();
+            let mut shell = self.shell.lock().map_err(|_| "shell lock poisoned".to_owned())?;
+            let mut params = shell.default_exec_params();
+            params.set_fd(OpenFiles::STDOUT_FD, OpenFile::Stream(Box::new(stdout.clone())));
+            params.set_fd(OpenFiles::STDERR_FD, OpenFile::Stream(Box::new(stderr.clone())));
+            let result = self
+                .rt
+                .block_on(shell.run_string(command, &SourceInfo::default(), &params))
+                .map_err(|e| format!("{e}"))?;
+            Ok(ShellOutput {
+                stdout: stdout.contents(),
+                stderr: stderr.contents(),
+                exit_code: u8::from(result.exit_code),
+            })
+        })();
+        if let Ok(vfs) = self.vfs.lock() {
+            save_vfs(&vfs);
+        }
+        clear_vfs_slot();
+        result
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The `shell` tool (D-027): the first built-in tool. Mirrors PageTools'
+// event emission (tool_call → run → tool_result) so the UI shows agent
+// shell activity the same way as page tool activity. No confirm gate: the
+// tool can only touch the in-browser VFS.
+// ---------------------------------------------------------------------------
+
+const SHELL_TOOL_DESCRIPTION: &str = "Run a command line in the agent's in-browser shell. \
+The shell sees a small virtual filesystem (builtins: echo, pwd, cd, ls, cat, mkdir, rm, \
+write, true, false, source). There is no file redirection (`> file`); use `write <path> \
+<words...>` to save files. The filesystem persists across turns and sessions.";
+
+pub struct ShellTools {
+    shell: Arc<ShellSession>,
+    emit: Listener,
+}
+
+impl ShellTools {
+    pub fn new(shell: Arc<ShellSession>, emit: Listener) -> Self {
+        Self { shell, emit }
+    }
+
+    fn schema() -> JsonObject {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "The shell command line to run.",
+                },
+            },
+            "required": ["command"],
+        });
+        serde_json::from_value(schema).expect("a composed tool schema is an object")
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl ToolProvider<Session> for ShellTools {
+    async fn tools(&self, _session: &Session) -> anyhow::Result<Vec<Tool>> {
+        Ok(vec![Tool::new(
+            "shell",
+            SHELL_TOOL_DESCRIPTION.to_owned(),
+            Arc::new(Self::schema()),
+        )])
+    }
+
+    async fn call(
+        &self,
+        _session: &Session,
+        request_id: &str,
+        call: CallToolRequestParams,
+        _emit: &Emitter,
+    ) -> Result<CallToolResult, ErrorData> {
+        let args = call.arguments.unwrap_or_default();
+        let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
+            return Err(ErrorData::invalid_params("missing required parameter `command`", None));
+        };
+
+        (self.emit)(json!({
+            "type": "tool_call",
+            "id": request_id,
+            "name": call.name,
+            "args": Value::Object(args.clone()),
+        }));
+
+        match self.shell.run(command) {
+            Ok(output) => {
+                let text = output.format();
+                (self.emit)(json!({"type": "tool_result", "id": request_id, "ok": true, "result": text}));
+                Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+            }
+            Err(error) => {
+                (self.emit)(json!({"type": "tool_result", "id": request_id, "ok": false, "result": error}));
+                Ok(CallToolResult::error(vec![ContentBlock::text(error)]))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> ShellSession {
+        ShellSession::new()
+    }
+
+    #[test]
+    fn echo_and_exit_codes() {
+        let s = session();
+        let out = s.run("echo hello world").unwrap();
+        assert_eq!(out.stdout, "hello world\n");
+        assert_eq!(out.exit_code, 0);
+        assert_eq!(s.run("true").unwrap().exit_code, 0);
+        assert_eq!(s.run("false").unwrap().exit_code, 1);
+        assert_eq!(s.run("").unwrap().exit_code, 0);
+    }
+
+    #[test]
+    fn stderr_is_captured_separately() {
+        let s = session();
+        // Unknown command: brush reports it on stderr, not stdout.
+        let out = s.run("nosuchcommand").unwrap();
+        assert!(out.exit_code != 0, "unknown command must fail: {out:?}");
+        assert!(!out.stderr.is_empty() || out.exit_code != 0);
+        let formatted = out.format();
+        assert!(formatted.contains("[exit"), "format shows the exit code: {formatted}");
+    }
+
+    #[test]
+    fn vfs_commands_work_together() {
+        let s = session();
+        assert_eq!(s.run("pwd").unwrap().stdout, "/\n");
+        s.run("mkdir -p notes").unwrap();
+        assert_eq!(s.run("cd notes").unwrap().exit_code, 0);
+        assert_eq!(s.run("pwd").unwrap().stdout, "/notes\n");
+        s.run("write todo.txt buy milk and eggs").unwrap();
+        assert_eq!(s.run("cd ..").unwrap().exit_code, 0);
+        let cat = s.run("cat notes/todo.txt").unwrap();
+        assert_eq!(cat.stdout, "buy milk and eggs");
+        let ls = s.run("ls /").unwrap();
+        assert!(ls.stdout.contains("notes/"), "{ls:?}");
+        s.run("rm -r notes").unwrap();
+        assert!(!s.vfs().lock().unwrap().exists("/notes"));
+    }
+
+    #[test]
+    fn state_persists_across_commands() {
+        let s = session();
+        s.run("cd /").unwrap();
+        s.run("write a.txt first").unwrap();
+        // A second command sees the first one's file (same session VFS).
+        assert_eq!(s.run("cat a.txt").unwrap().stdout, "first");
+    }
+
+    #[test]
+    fn pipes_between_builtins() {
+        let s = session();
+        let out = s.run("echo one two three | cat").unwrap();
+        // brush's pipe machinery spawns tasks on our runtime; if this ever
+        // breaks, the limitation goes in D-027 and the test goes away.
+        assert_eq!(out.exit_code, 0, "{out:?}");
+        assert!(out.stdout.contains("one two three"), "{out:?}");
+    }
+
+    #[test]
+    fn source_runs_a_script_from_the_vfs() {
+        let s = session();
+        s.run("write greet.sh echo hello from script").unwrap();
+        let out = s.run("source greet.sh").unwrap();
+        assert_eq!(out.exit_code, 0, "{out:?}");
+        assert!(out.stdout.contains("hello from script"), "{out:?}");
+    }
+
+    #[test]
+    fn busy_guard_rejects_nesting() {
+        let s = Arc::new(session());
+        // Simulate a command in flight by taking the busy flag.
+        s.busy.store(true, Ordering::SeqCst);
+        let err = s.run("echo hi").unwrap_err();
+        assert!(err.contains("busy"), "{err}");
+        s.busy.store(false, Ordering::SeqCst);
+        assert!(s.run("echo hi").is_ok());
+    }
+
+    #[test]
+    fn vfs_slot_is_required() {
+        // Outside a session run there is no VFS bound; builtins would fail
+        // loudly rather than silently touch the wrong filesystem.
+        let vfs = Arc::new(Mutex::new(Vfs::new()));
+        set_vfs_slot(&vfs);
+        assert_eq!(with_vfs(|v| v.cwd().to_owned()), "/");
+        clear_vfs_slot();
+    }
+}

@@ -82,6 +82,30 @@
   input[type=text] { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(128,128,128,.4); background: transparent; color: inherit; }
   button { padding: 8px 14px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; cursor: pointer; }
   button.secondary { background: rgba(128,128,128,.25); color: inherit; }
+
+  /* Terminal pane (D-027): a window into the agent's world — the brush
+     shell and its VFS, shared with the agent's `shell` tool. Toggleable;
+     the transcript is session-only (the VFS itself persists). */
+  #term {
+    height: 240px; flex: 0 0 auto; display: flex; flex-direction: column;
+    border-top: 1px solid rgba(128,128,128,.3); background: rgba(128,128,128,.08);
+  }
+  #term[hidden] { display: none; }
+  #termout {
+    flex: 1; overflow-y: auto; padding: 8px 12px;
+    font-family: ui-monospace, monospace; font-size: 12px;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .term-cmd { opacity: .65; }
+  .term-err { color: #dc2626; }
+  .term-hint { opacity: .5; font-style: italic; }
+  #termform { display: flex; gap: 8px; align-items: center; padding: 6px 12px;
+              border-top: 1px solid rgba(128,128,128,.2); }
+  .term-prompt { font-family: ui-monospace, monospace; opacity: .6; }
+  #terminput {
+    flex: 1; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(128,128,128,.4);
+    background: transparent; color: inherit; font-family: ui-monospace, monospace; font-size: 12px;
+  }
 </style>
 </head>
 <body>
@@ -93,9 +117,17 @@
   <span class="spacer"></span>
   <span id="status" title="idle"></span>
   <button id="stop" class="secondary" title="cancel the running turn">stop</button>
+  <button id="term-toggle" class="secondary icon" title="toggle the agent's shell terminal">&gt;_</button>
 </header>
 <div id="convpanel" hidden></div>
 <div id="log"><div class="empty" id="empty">Ask something about this page —<br>e.g. “summarise what is on this page”.</div></div>
+<div id="term" hidden>
+  <div id="termout"><div class="term-hint">the agent's shell — same world the agent sees. Try: ls · pwd · write notes.txt hello · cat notes.txt</div></div>
+  <form id="termform">
+    <span class="term-prompt">$</span>
+    <input id="terminput" type="text" placeholder="command…" autocomplete="off" spellcheck="false">
+  </form>
+</div>
 <form id="chat">
   <input id="input" type="text" placeholder="say something…" autocomplete="off">
   <button type="submit">send</button>
@@ -461,6 +493,53 @@ document.getElementById("chat").addEventListener("submit", async (e) => {
 document.getElementById("stop").addEventListener("click", () => {
   broker?.active?.stop();
   refreshBusy(); // turn_done may also arrive from the cancel; idempotent
+});
+
+// --- terminal pane (D-027) ------------------------------------------------
+// The shell the agent uses, exposed to the human: same brush engine, same
+// VFS. Output is session-only; the VFS persists in localStorage.
+const term = document.getElementById("term");
+const termOut = document.getElementById("termout");
+const termInput = document.getElementById("terminput");
+const termHistory = [];
+let termHistIdx = 0;
+
+function termAppend(text, cls) {
+  termOut.querySelector(".term-hint")?.remove();
+  const div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.textContent = text;
+  termOut.appendChild(div);
+  termOut.scrollTop = termOut.scrollHeight;
+}
+
+document.getElementById("term-toggle").addEventListener("click", () => {
+  term.hidden = !term.hidden;
+  if (!term.hidden) termInput.focus();
+});
+
+document.getElementById("termform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const command = termInput.value.trim();
+  if (!command || !broker) return;
+  termInput.value = "";
+  termHistory.push(command);
+  termHistIdx = termHistory.length;
+  termAppend("$ " + command, "term-cmd");
+  try {
+    const out = await broker.shell(command);
+    if (out) termAppend(out, out.includes("[exit") ? "term-err" : null);
+  } catch (err) {
+    termAppend("error: " + (err && err.message ? err.message : err), "term-err");
+  }
+});
+
+termInput.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  e.preventDefault();
+  if (e.key === "ArrowUp" && termHistIdx > 0) termHistIdx--;
+  else if (e.key === "ArrowDown" && termHistIdx < termHistory.length) termHistIdx++;
+  termInput.value = termHistory[termHistIdx] ?? "";
 });
 </script>
 </body>

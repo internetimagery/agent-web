@@ -560,3 +560,89 @@ request_log, context_limit, permission) are the pattern. Survey of
 what's available and what's a fit: PLAN.md §2.6. Exceptions are
 browser-domain only, and each such exception should say why oi-kit
 can't cover it (e.g. the page bridge, which is inherently host-side).
+
+## D-027 — brush shell + VFS + toggleable terminal + built-in `shell` tool (accepted)
+
+Landed 2026-12-16. The agent gets a POSIX-flavoured world: an embedded
+bash-compatible shell (brush), a small virtual filesystem, a `>_`
+terminal pane in the panel (toggleable, shared with the agent's own
+shell session), and the first built-in agent tool — `shell`. This is
+the adopted outcome of the §2.7 "shell-in-the-browser" survey and the
+debugging goal ("see the world of the agent without hunting through
+browser storage").
+
+### Decisions
+
+- **brush-core bundled directly into the wasm** (user delegated the
+  bundling question). brush-core 0.6 is CI-proven on
+  wasm32-unknown-unknown with empty default features; jco/wasm-component
+  embedding was rejected as unnecessary indirection, and unkernel stays
+  pinned as a future option for real distro binaries. Cost measured:
+  wasm grew 2,190,361 → 3,769,555 bytes (+1.58 MB, +72%) — accepted for
+  now; revisit with uutils-style trimming or OPFS if it bites.
+- **The VFS is in Rust, not JS** (`glue/vfs.rs`, pure Rust + serde,
+  host-tested). brush builtins need Rust-side access, builtin state
+  bounds (Clone + Send + Sync) conflict with `js_sys` objects, and
+  `Registration::of` is const — a JS VFS cannot serve the builtins.
+- **Persistence: one JSON blob in localStorage under `agent-web:vfs`**,
+  a separate key from the conversation/lock keys (D-025) so a corrupted
+  or `rm -rf`'d VFS can never take conversations down with it — this is
+  the §2.7(c) "protected files" concern resolved structurally. Caps:
+  64 files, 512 KB total. Loaded at `ShellSession::new`, saved after
+  every command.
+- **Builtins reach the VFS via a thread_local slot** (brush's
+  BuiltinStates is pub(crate) and cannot be pre-seeded; one shell per
+  thread keeps this sound, and libtest's thread-per-test isolation
+  makes it testable).
+- **No file redirection (`>`) on wasm.** brush's interpreter calls
+  `std::fs` directly for redirection; there is no hook without forking
+  brush. The `write` builtin compensates (`write notes.txt hello
+  world`), and the system prompt tells the agent so. Known limitation;
+  unkernel/jco remain the future paths to real redirection.
+- **Pipes between builtins work** because `cat` reads stdin when given
+  no paths (brush delivers piped data via stdin, not args).
+- **`source` runs scripts from the VFS** via a reentrant
+  `shell.run_string` on a cloned `ExecutionParameters` — verified
+  working, which is the seed for "scripts as tools" (§2.7).
+- **The `shell` tool is always registered unless a host page tool is
+  named `shell`** — the host wins, since oi-kit bails on duplicate tool
+  names. No confirm gate: the tool only touches the VFS, never the page
+  or the network. It mirrors PageTools' emission of `tool_call` /
+  `tool_result` events so the UI log shows the agent's shell activity.
+- **brush's own cwd is never touched** (`Shell::set_working_dir` uses
+  `std::fs::metadata` — wasm-hostile). The VFS tracks cwd; `cd`/`pwd`
+  are builtins over it.
+- **One tokio current-thread runtime per ShellSession**, `block_on` per
+  command (brush-shell's own entry-point precedent); `enable_all()` is
+  safe on wasm (its cfg-gated internals are no-ops there). An
+  AtomicBool busy guard refuses nested commands.
+- **Terminal pane**: `>_` toggle button in the header; commands run
+  through `broker.shell()` → the same `ShellSession` the agent's tool
+  drives, so files written by one are visible to the other. History via
+  Arrow-up/down. No new JS files, no new node tests — the pane is thin
+  glue over an API that is covered by cargo tests.
+
+### Implementation notes
+
+- `glue/vfs.rs` (~370 lines): BTreeMap files + BTreeSet dirs + cwd,
+  path normalization (collapses `.`/`..`), auto-mkdir parents,
+  recursive remove, caps, JSON round-trip. 8 host tests.
+- `glue/shell.rs` (~810 lines): CaptureStream (in-memory stdout/stderr
+  implementing brush's `Stream`, incl. the unix-only fd methods as
+  unsupported stubs), 10 builtins (echo, pwd, cd, ls, cat, mkdir, rm,
+  write, true/false, source), ShellSession, ShellTools provider.
+  8 host tests.
+- Builtin errors use `brush_core::Error` as the associated type —
+  `BuiltinError` has no blanket impl for `std::io::Error` (only for
+  brush's own Error); io errors convert via its blanket
+  `From<ErrorKind>` path.
+- web-sys needs the `Storage` feature for `Window::local_storage()`;
+  both `local_storage()` and `Storage::get_item()` return
+  `Result<Option<T>, JsValue>` — flatten both layers.
+- `Agent::shell(command)` is the new wasm API (sync; blocks on the
+  session's runtime internally); output format is stdout + stderr +
+  `[exit N]` when non-zero.
+- Tests: 25/25 cargo (8 vfs + 8 shell + 9 lib, incl. shell-tool turn
+  and host-tool-wins) and 15/15 node; `make test` runs both. Wasm
+  build validated via Docker `make build` (host lacks clang; hard rule:
+  no installs).

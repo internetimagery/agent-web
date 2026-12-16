@@ -39,6 +39,12 @@ export class Agent {
      */
     send(text: string): Promise<any>;
     /**
+     * Run one command in the agent's shell (D-027): the interactive
+     * terminal's entry point, and the same shell the `shell` tool drives.
+     * Returns stdout, then stderr, then `[exit N]` when non-zero.
+     */
+    shell(command: string): string;
+    /**
      * Cancel the running turn, if any.
      */
     stop(): void;
@@ -93,6 +99,7 @@ export interface InitOutput {
     readonly agent_history: (a: number) => [number, number];
     readonly agent_loadHistory: (a: number, b: number, c: number) => [number, number];
     readonly agent_reply: (a: number, b: number, c: number, d: number) => void;
+    readonly agent_send: (a: number, b: number, c: number) => any;
     readonly rust_zstd_wasm_shim_calloc: (a: number, b: number) => number;
     readonly rust_zstd_wasm_shim_free: (a: number) => void;
     readonly rust_zstd_wasm_shim_malloc: (a: number) => number;
@@ -101,7 +108,7 @@ export interface InitOutput {
     readonly rust_zstd_wasm_shim_memmove: (a: number, b: number, c: number) => number;
     readonly rust_zstd_wasm_shim_memset: (a: number, b: number, c: number) => number;
     readonly rust_zstd_wasm_shim_qsort: (a: number, b: number, c: number, d: number) => void;
-    readonly agent_send: (a: number, b: number, c: number) => any;
+    readonly agent_shell: (a: number, b: number, c: number) => [number, number, number, number];
     readonly agent_stop: (a: number) => void;
     readonly intounderlyingbytesource_autoAllocateChunkSize: (a: number) => number;
     readonly intounderlyingbytesource_cancel: (a: number) => void;
@@ -116,7 +123,7 @@ export interface InitOutput {
     readonly start: (a: any) => [number, number, number];
     readonly wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___js_sys_cd3544bdccff795d___Function_fn_wasm_bindgen_7260969506e07bfa___JsValue_____wasm_bindgen_7260969506e07bfa___sys__Undefined___js_sys_cd3544bdccff795d___Function_fn_wasm_bindgen_7260969506e07bfa___JsValue_____wasm_bindgen_7260969506e07bfa___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___wasm_bindgen_7260969506e07bfa___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_7260969506e07bfa___JsError___true_: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_bf016f2b361c1377___features__gen_MessageEvent__MessageEvent______true_: (a: number, b: number, c: any) => void;
+    readonly wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_a91fc9f0c8551df3___features__gen_MessageEvent__MessageEvent______true_: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

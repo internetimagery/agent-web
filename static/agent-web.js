@@ -7,6 +7,8 @@
 //     broker.createConversation({title?});  // → Conversation (sync)
 //     broker.openConversation(id);   // Promise<Conversation>
 //     broker.active;                 // current Conversation | null
+//     broker.shell(command);         // Promise<string> — D-027: run a
+//                                    // command in the agent's shell (VFS)
 //
 //   Conversation (D-025: send/stop/reply live HERE, not on the broker):
 //     conv.send(text);  // Promise — refuses when running or locked elsewhere
@@ -309,6 +311,14 @@ class Broker {
     this.wasm.loadHistory(this.store.getHistory(id));
     this.notify();
     return conversation;
+  }
+
+  /// D-027: run a command in the agent's in-browser shell (brush + VFS).
+  /// The terminal pane uses this; the agent's `shell` tool drives the same
+  /// session, so files written by one are visible to the other.
+  async shell(command) {
+    await this.ensureWasm();
+    return this.wasm.shell(command);
   }
 }
 

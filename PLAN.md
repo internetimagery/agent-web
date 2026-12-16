@@ -339,7 +339,15 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
     definitions — "summarize PR diffs, every time, on every site"
     becomes a permanent script, sidestepping the deferred D-023 settings
     UI. Rides on the shell layer above.
-  Pin only; nothing scheduled, nothing adopted.
+  **Amended 2026-12-16 (D-027, ADOPTED):** the brush spike landed —
+  brush-core 0.6 bundled directly into the wasm (+1.58 MB), a Rust VFS
+  (`glue/vfs.rs`, localStorage `agent-web:vfs`, caps 64 files/512 KB),
+  10 builtins, a toggleable terminal pane, and the built-in `shell`
+  tool. The `source` builtin (reentrant run_string) is the seed for
+  "scripts as tools". Still parked: VFS-as-unified-store (conversations
+  stay in their own D-025 keys — structural protection), unkernel, and
+  OPFS-backed coreutils. File redirection (`>`) does not work on wasm
+  (brush uses std::fs directly); `write` builtin compensates.
 
 ### 2.8 Phases (unchanged order, pillar-tagged)
 - **P1** oi-kit integration, fake provider, wasm build pipeline.
@@ -366,7 +374,14 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
 - **P3** localStorage persistence + **multiple conversations** (D-025,
   proposed: Conversation objects, cross-tab locks, unload guard) +
   settings UI (D-023: in-panel gear view, provider presets, user tools
-  JSON, per-conversation tool toggles). *(Pillar 2+3)*
+  JSON, per-conversation tool toggles). *(Pillar 2+3)* — **D-025 done**
+  (2026-12-16, f55ad2d): conversations, cross-tab locks, unload guard,
+  `Agent::history()`/`loadHistory()` with fix_conversation repair;
+  settings UI (D-023) still deferred.
+- **P2c** brush shell + VFS + terminal + `shell` tool (D-027) —
+  **done** (2026-12-16): brush-core bundled direct, Rust VFS in
+  localStorage, 10 builtins, toggleable `>_` terminal pane sharing the
+  agent's session, first built-in agent tool. 25/25 cargo + 15/15 node.
 - **P4** page tools polish (allow-always per site — evaluate oi-kit's
   `tool_approval`/`permission` first), subagent. *(Pillar 2+3)*
 - **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*
