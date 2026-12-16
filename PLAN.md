@@ -197,6 +197,11 @@ un/subscription — one channel, one agent. The API key is deliberately
 not a startup option (it would leak to page context); it lives in the
 iframe-origin localStorage via the settings UI (D-013).
 
+> **Amended in P3 (proposed, D-025):** `send`/`stop`/`reply` move to a
+> `Conversation` object; the agent brokers Conversations
+> (`agent.conversations()`, `create/openConversation`, `active`);
+> every event gains a `conversation` id. See §3.7.
+
 ### 2.2 What belongs inside the opinionated crate
 - Provider choice + adapter (default decided in P2; model/key via settings).
 - State machine assembly + turn driving (durable-oi `turn.rs` pattern).
@@ -252,9 +257,10 @@ crates/agent-web-wasm/src/
   fetch to `/v1/chat/completions` with `config {model, baseUrl}` (D-013);
   validated against `make fake-provider` (D-022) so P2 = "swap baseUrl".
 - **P2** real provider + streaming deltas/usage. *(Pillar 2)*
-- **P3** localStorage/IndexedDB persistence + settings UI (scope proposed
-  in D-023: in-panel gear view, provider presets, user tools JSON,
-  per-conversation tool toggles). *(Pillar 2+3)*
+- **P3** localStorage persistence + **multiple conversations** (D-025,
+  proposed: Conversation objects, cross-tab locks, unload guard) +
+  settings UI (D-023: in-panel gear view, provider presets, user tools
+  JSON, per-conversation tool toggles). *(Pillar 2+3)*
 - **P4** page tools polish (allow-always per site), subagent. *(Pillar 2+3)*
 - **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*
 
@@ -320,6 +326,25 @@ The user's journey is three moments; design each one.
 - "Allow always" is per-site, stored in iframe-origin localStorage.
 - Clear-conversation is one click in settings; data never leaves the
   browser except provider API calls the user configured.
+
+---
+
+### 3.7 Multiple conversations & cross-tab state (proposed — D-025)
+- `send()` lives on a **Conversation**, not the agent; the agent brokers
+  Conversations (`conversations()`, `create/openConversation`, `active`).
+  One event channel, every event carries a `conversation` id.
+- Store: `agent-web:index` + `agent-web:conv:<id>` in iframe-origin
+  localStorage (caps: 50 conversations / 200 messages); auto-titles.
+- **Running = locked**: `agent-web:lock:<id>` with ~5 s heartbeat,
+  `storage`-event sync across tabs; a running conversation shows as
+  "running in another tab" and send is refused elsewhere; stale after
+  ~15 s (crash backstop).
+- **Host binding**: a conversation runs only from a tab whose host page
+  matches its `hostUrl` (tools are page-bound); otherwise read-only.
+- **Unload guard**: `beforeunload` native popup while a turn is running
+  in this tab (the runtime dies with the tab); `pagehide` clears locks.
+- JS-layer concern (store + locks + Conversation objects); wasm keeps
+  per-conversation StateMachines opened with persisted history.
 
 ---
 

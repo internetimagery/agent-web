@@ -409,3 +409,84 @@ the page context never sees them.
   user messages render as plain escaped text, tool results stay in
   monospace detail blocks. Deltas re-render the in-flight message
   (throttled) or accumulate then render on `message`.
+
+## D-025 — Multiple conversations: Conversation objects, localStorage store, cross-tab locks, unload guard (PROPOSED — not yet accepted)
+
+Amends D-002/D-010 (API) and D-003 (events); implements D-005's
+per-conversation keying. P3 scope, but the API shape is decided here
+because it touches everything.
+
+### API: `send()` moves from the Agent to a Conversation
+
+```js
+const agent = AgentWeb.start({ onEvent, systemPrompt?, tools?, config?, pageUrl? });
+agent.conversations();            // Promise<Meta[]> — id, title, updatedAt, status, hostUrl
+agent.createConversation({title?}); // → Conversation
+agent.openConversation(id);         // → Conversation (throws if unknown)
+agent.active;                       // current Conversation | null
+
+// Conversation:
+conv.send(text);     // Promise — resolves at turn end; refuses if running or locked elsewhere
+conv.stop();
+conv.reply(id, allow);
+conv.messages();     // persisted history
+conv.rename(t); conv.clear(); conv.delete();
+```
+
+`agent` brokers Conversations (owns the wasm state machines, tool
+registry, provider); everything turn-scoped lives on the Conversation.
+Still one event channel (D-003 amended): **every event gains a
+`conversation` id**; the panel filters by the active one.
+
+### Storage (iframe-origin localStorage, per D-005)
+
+- `agent-web:index` — ordered id list (updatedAt desc), capped at 50
+  conversations; oldest *idle* one evicted past the cap.
+- `agent-web:conv:<id>` — `{id, title, hostUrl, createdAt, updatedAt,
+  messages[]}`, capped at 200 messages (oldest trimmed). localStorage
+  is ~5 MB; these caps keep it honest.
+- `agent-web:lock:<id>` — `{tab, at, hostUrl}`: which tab is running
+  this conversation. Written when a turn starts, heartbeated every ~5 s
+  while running, deleted at turn end / `pagehide`.
+- Titles: auto-set from the first user message (~40 chars) unless given.
+
+### Cross-tab: running = locked = visible
+
+localStorage is shared across same-origin tabs and fires `storage`
+events in the *other* tabs — that's the sync mechanism, no server.
+A conversation with a live lock shows as **running in another tab**
+everywhere: spinner in the list, send disabled, `conv.send()` rejects
+with a `locked` error. Locks are considered **stale after ~15 s**
+without a heartbeat (crash backstop; the `pagehide` cleanup is the
+happy path). Tab identity = random per-tab id.
+
+### Host binding (opinionated)
+
+A conversation records the `hostUrl` it was created on. It can be
+*viewed* from any tab of our origin, but only *run* from a tab whose
+host page matches (page tools are bound to that page's bridge);
+mismatch → read-only view with a notice. Standalone conversations run
+standalone only. This keeps tool dispatch honest without new plumbing.
+
+### Unload guard
+
+While any conversation is running **in this tab**, the panel registers
+a `beforeunload` handler → the browser's native "Leave site?" popup,
+so a misclick doesn't kill a running turn (the wasm runtime dies with
+the tab — there is no server to finish it). `pagehide` also removes
+this tab's locks. Same applies in popup mode: closing the popup ends
+the run, so the guard covers it.
+
+### Where the code lives
+
+Persistence, locking, cross-tab sync and the Conversation objects are
+**JS-layer** (agent-web.js + a small store module); wasm keeps the
+opinionated core — per-conversation StateMachines, opened with
+persisted `history` via `start()`/`openConversation()`. This keeps the
+5 host tests meaningful and localStorage logic testable without wasm.
+
+### Ordering
+
+P2a (provider adapter) proceeds against today's single-conversation
+API; the Conversation refactor lands in P3 together with the settings
+view (D-023) and panel/markdown (D-024).
