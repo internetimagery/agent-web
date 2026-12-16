@@ -302,6 +302,28 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   `oi-kit-providers::browser_live_transport` (browser-owned WebRTC data
   channels, protocol messages only). Pairs with the local-AI provider
   preference. Far future; pin only.
+- **Shell-in-the-browser tool layer** (user, 2026-12-16 — "things to
+  think about"; surveyed same day, not adopted). Idea: give the LLM a
+  POSIX-flavoured surface (grep/curl/cat over a virtual FS) and let users
+  upload scripts as an alternative to JSON tool definitions. Survey:
+  - **brush** (reubeno/brush, MIT): bash-compatible shell in Rust;
+    `brush-core` is embeddable with custom builtins. wasm32 support is
+    PROVEN (CI tests wasm32-unknown-unknown every commit; play.brush.sh
+    runs brush + uutils coreutils + lazily-fetched wasm commands incl.
+    CPython in-browser). Blockers in browser wasm: no subprocesses
+    (`spawn`/`exec` unsupported — everything must be a wasm component or
+    builtin), no real FS, network host-provided. 0.x crate, API still
+    moving. If ever revisited: cheap spike = embed brush-core via jco in
+    the iframe, expose `page_info` as a builtin, measure friction.
+  - **unkernel** (GPL-2.0, ~1 month old): real Linux kernel compiled to
+    wasm + Zig arm64 interpreter, ~10 MB, embeddable via npm SDK. Only
+    worth it for unmodified distro binaries — sledgehammer for tool glue.
+  - **Middle path if the surface ever pays off**: 2–3 uutils-style
+    coreutils (grep/ripgrep/curl) compiled to wasm32-wasi over an
+    OPFS-backed VFS (not localStorage — 5 MB cap too small for a real
+    FS). Note `run_js` already gives the LLM JavaScript directly, so the
+    marginal value is the POSIX composition surface, not basic tool use.
+  Pin only; nothing scheduled, nothing adopted.
 
 ### 2.8 Phases (unchanged order, pillar-tagged)
 - **P1** oi-kit integration, fake provider, wasm build pipeline.
