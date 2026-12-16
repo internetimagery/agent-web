@@ -1,13 +1,28 @@
-// agent-web.js — loader for the agent runtime. The ONLY module the harness
-// (and, indirectly, the bookmarklet) needs to know about. Exposes:
+// agent-web.js — loader + conversation broker for the agent runtime.
+// The ONLY module the harness (and, indirectly, the bookmarklet) needs to
+// know about. Exposes:
 //
-//   AgentWeb.start({ onEvent }) -> Promise<agent>
-//     agent.send(text): Promise  — run one turn
-//     agent.stop()               — cancel the running turn
-//     agent.reply(id, allow)     — answer a `confirm` event
+//   AgentWeb.start({ onEvent }) -> Promise<broker>
+//     broker.conversations();        // Meta[] — id, title, busy, updatedAt…
+//     broker.createConversation({title?});  // → Conversation (sync)
+//     broker.openConversation(id);   // Promise<Conversation>
+//     broker.active;                 // current Conversation | null
+//
+//   Conversation (D-025: send/stop/reply live HERE, not on the broker):
+//     conv.send(text);  // Promise — refuses when running or locked elsewhere
+//     conv.stop(); conv.reply(id, allow);
+//     conv.messages(); conv.rename(t); conv.clear(); conv.delete();
+//
+// Every event forwarded to onEvent gains a `conversation` id (D-003
+// amended by D-025); the panel filters/renders by the active one.
+//
+// Persistence (D-025): conversations, messages and cross-tab locks live
+// in the iframe-origin localStorage via store.js (injected backend, pure
+// policy). The wasm runtime keeps the lossless conversation blob per
+// conversation (`history`) and restores it on open via loadHistory().
 //
 // The wasm glue lives in static/pkg/ (committed build artifact, D-014)
-// and is loaded lazily on first start(), so nothing is fetched until the
+// and is loaded lazily on first use, so nothing is fetched until the
 // user actually asks for the agent.
 //
 // Before starting, this module performs the D-015 handshake with the host
@@ -16,11 +31,12 @@
 // handshake times out and the agent runs with no page tools.
 
 import init, { start as wasmStart } from "./pkg/agent_web_wasm.js";
+import { Store, autoTitle, LIMITS } from "./store.js";
 
 const HELLO_TIMEOUT_MS = 1500;
 
 let ready = null;
-let agent = null;
+let broker = null;
 
 // Who answers the handshake? Framed by the bookmarklet: window.parent.
 // Opened as a popup (CSP-blocked iframe fallback): window.opener.
@@ -80,24 +96,231 @@ const connected = (() => {
   return p;
 })();
 
+function originOf(url) {
+  if (!url) return "standalone";
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "standalone";
+  }
+}
+
+/// One conversation: the turn-scoped surface (D-025). The broker owns the
+/// wasm runtime; the Conversation owns the lock/heartbeat lifecycle of a
+/// turn and the persisted record in store.js.
+export class Conversation {
+  constructor(owner, meta) {
+    this.owner = owner;
+    this.meta = meta;
+    this.heartbeat = null;
+  }
+
+  get id() {
+    return this.meta.id;
+  }
+
+  /// The persisted display log: [{role, text, origin, at, kind}, …].
+  messages() {
+    return this.owner.store.get(this.id)?.messages ?? [];
+  }
+
+  /// Fresh metadata (busy state included) from the store.
+  info() {
+    return this.owner.store.list().find((m) => m.id === this.id) ?? this.meta;
+  }
+
+  /// Run one turn. Refuses when this tab is mid-turn or another tab holds
+  /// the lockfile (D-025: presence means busy, derived from the store —
+  /// never from in-memory flags).
+  async send(text) {
+    const owner = this.owner;
+    owner.assertIdle();
+    await owner.ensureWasm();
+    const lock = owner.store.acquireLock(this.id, owner.pageUrl);
+    if (!lock.ok) {
+      throw new Error(`locked:${lock.lock.tab}`); // running in another tab
+    }
+    // Auto-title from the first user message (D-025), unless one was given.
+    if (!owner.store.get(this.id)?.title) {
+      owner.store.rename(this.id, autoTitle(text));
+    }
+    owner.store.append(this.id, { role: "user", text, origin: owner.origin, kind: "message" });
+    owner.running = true;
+    owner.notify();
+    this.heartbeat = setInterval(() => owner.store.heartbeat(this.id), LIMITS.heartbeatMs);
+    try {
+      await owner.wasm.send(text);
+    } finally {
+      clearInterval(this.heartbeat);
+      owner.running = false;
+      // Persist the lossless wasm blob + release, even on turn_error or
+      // stop: a partial turn stays resumable (fix_conversation repairs it
+      // on the next open).
+      owner.store.setHistory(this.id, owner.wasm.history());
+      owner.store.releaseLock(this.id);
+      owner.notify();
+    }
+  }
+
+  stop() {
+    this.owner.wasm?.stop();
+  }
+
+  reply(id, allow) {
+    this.owner.wasm?.reply(id, allow);
+  }
+
+  rename(title) {
+    this.owner.store.rename(this.id, title);
+    this.owner.notify();
+  }
+
+  /// Wipe the display log and the wasm history, keep the conversation.
+  clear() {
+    this.owner.store.clear(this.id);
+    if (this.owner.wasm && !this.owner.running) {
+      try {
+        this.owner.wasm.loadHistory("[]");
+      } catch {
+        /* busy: the next open reloads anyway */
+      }
+    }
+    this.owner.notify();
+  }
+
+  delete() {
+    this.owner.store.remove(this.id);
+    if (this.owner.active === this) this.owner.active = null;
+    this.owner.notify();
+  }
+}
+
+/// The broker: owns the wasm runtime, the store, and the active
+/// conversation. `agent` in D-025 terms.
+class Broker {
+  constructor(onEvent) {
+    this.onEvent = onEvent;
+    this.store = new Store();
+    this.wasm = null;
+    this.active = null;
+    this.running = false;
+    this.pageUrl = null;
+    this.origin = "standalone";
+    // Cross-tab sync: any lockfile change re-renders the UI (busy dots).
+    this.store.onStorage(() => this.notify());
+    // Unload guard (D-025): a running turn dies with the tab — there is
+    // no server to finish it — so ask before leaving, like an unfinished
+    // form. pagehide drops this tab's locks (crash backstop: staleness).
+    window.addEventListener("beforeunload", (e) => {
+      if (this.store.hasOwnLock()) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    });
+    window.addEventListener("pagehide", () => this.store.releaseAllMine());
+  }
+
+  /// Tell the UI the store changed (conversation list, busy state).
+  notify() {
+    window.dispatchEvent(new CustomEvent("agent-web:store"));
+  }
+
+  assertIdle() {
+    if (this.running) throw new Error("a turn is already running in this tab");
+  }
+
+  /// Lazy wasm init: nothing is fetched until the first conversation use.
+  async ensureWasm() {
+    if (this.wasm) return;
+    if (!ready) ready = init();
+    await ready;
+    const page = await connected;
+    this.pageUrl = page ? page.url : null;
+    this.origin = originOf(this.pageUrl);
+    this.wasm = wasmStart({
+      onEvent: (json) => this.handleEvent(json),
+      pageUrl: page ? page.url : undefined,
+      tools: page && page.tools.length ? page.tools : undefined,
+    });
+  }
+
+  /// Stamp events with the conversation id (D-025 amends D-003) and grow
+  /// the persisted display log as the turn forms.
+  handleEvent(json) {
+    let ev = null;
+    try {
+      ev = JSON.parse(json);
+    } catch {
+      ev = null;
+    }
+    if (ev && this.active) {
+      ev.conversation = this.active.id;
+      const id = this.active.id;
+      const origin = this.origin;
+      switch (ev.type) {
+        case "message":
+          this.store.append(id, { role: ev.role, text: ev.text, origin, kind: "message" });
+          break;
+        case "tool_call":
+          this.store.append(id, { role: "tool", text: `${ev.name}(${JSON.stringify(ev.args ?? {})})`, origin, kind: "tool_call" });
+          break;
+        case "tool_result":
+          this.store.append(id, { role: "tool", text: String(ev.result ?? "").slice(0, 2000), origin, kind: "tool_result" });
+          break;
+        case "turn_error":
+          this.store.append(id, { role: "error", text: String(ev.error ?? "error"), origin, kind: "error" });
+          break;
+        default:
+          break;
+      }
+      this.onEvent(JSON.stringify(ev));
+    } else {
+      this.onEvent(json);
+    }
+  }
+
+  conversations() {
+    return this.store.list();
+  }
+
+  createConversation({ title } = {}) {
+    this.assertIdle();
+    const conv = this.store.create({ title: title || "", hostUrl: this.pageUrl });
+    const conversation = new Conversation(this, conv);
+    this.active = conversation;
+    if (this.wasm) {
+      try {
+        this.wasm.loadHistory("[]");
+      } catch {
+        /* busy: irrelevant for a fresh conversation */
+      }
+    }
+    this.notify();
+    return conversation;
+  }
+
+  async openConversation(id) {
+    this.assertIdle();
+    const conv = this.store.get(id);
+    if (!conv) throw new Error("unknown conversation");
+    const conversation = new Conversation(this, conv);
+    this.active = conversation;
+    await this.ensureWasm();
+    this.wasm.loadHistory(this.store.getHistory(id));
+    this.notify();
+    return conversation;
+  }
+}
+
 export async function start({ onEvent }) {
   if (!ready) ready = init();
   await ready;
-  if (agent) agent.stop();
-  const page = await connected;
-  // Let the UI show where the agent is running (host page or standalone)
-  // without widening the wasm API: detail = { url, tools } | null.
-  agent = wasmStart({
-    onEvent,
-    pageUrl: page ? page.url : undefined,
-    tools: page && page.tools.length ? page.tools : undefined,
-  });
-  return agent;
+  broker = new Broker(onEvent);
+  return broker;
 }
 
 export function stop() {
-  agent?.stop();
-  agent = null;
+  broker?.wasm?.stop();
 }
 
 window.AgentWeb = { start, stop };

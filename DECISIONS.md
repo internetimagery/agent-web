@@ -522,6 +522,29 @@ P2a (provider adapter) proceeds against today's single-conversation
 API; the Conversation refactor lands in P3 together with the settings
 view (D-023) and panel/markdown (D-024).
 
+### Implementation (landed 2026-12-16, ahead of the P3 ordering above)
+
+Landed early because the debugging goal (see the VFS/terminal phase)
+needed conversations in place. Two deltas from the design sketch:
+
+- **One wasm Agent, not per-conversation StateMachines.** The broker
+  owns a single wasm runtime; switching conversations calls
+  `Agent::loadHistory(json)` (new wasm API, paired with
+  `Agent::history()`). History is the lossless `Conversation` serde
+  blob (a JSON array of Messages) and is repaired on load with
+  oi-kit's `fix_conversation` (D-026 reuse) — a crashed tab leaves a
+  resumable record.
+- **Display log vs. lossless blob.** The store keeps a capped display
+  log per conversation (`{role, text, origin, at, kind}` entries,
+  kind ∈ message|tool_call|tool_result|error) for the UI, stamped with
+  the conversation id at the JS layer — wasm stays unaware of
+  conversations. Cross-tab busy state is derived from lockfiles only
+  (presence = busy, 15s staleness backstop); `beforeunload` guards a
+  running turn, `pagehide` releases this tab's locks.
+
+Tests: 7/7 cargo (incl. history round-trip + garbage rejection) and
+15/15 `node --test tests/store.test.mjs`; `make test` runs both.
+
 ## D-026 — Reuse-first: agent_web is browser glue, not a reimplementation (accepted)
 
 User direction (2026-12-16): reuse as much of the oi-kit family as

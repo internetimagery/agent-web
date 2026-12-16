@@ -9,7 +9,7 @@
   * { box-sizing: border-box; }
   body {
     margin: 0; font: 14px/1.45 system-ui, sans-serif;
-    display: flex; flex-direction: column; height: 100vh;
+    display: flex; flex-direction: column; height: 100vh; position: relative;
     /* Canvas follows color-scheme (light/dark) so the panel never
        flashes white on dark host pages before the app paints. */
     background: Canvas;
@@ -19,6 +19,7 @@
     display: flex; gap: 10px; align-items: center;
   }
   header .spacer { flex: 1; }
+  header button.icon { padding: 4px 10px; font-size: 15px; line-height: 1; }
   /* Context badge: tells you at a glance whether this is the standalone
      test page or the agent running on a website via the bookmarklet. */
   #ctx {
@@ -30,6 +31,30 @@
   #status { width: 8px; height: 8px; border-radius: 50%; background: rgba(128,128,128,.5); flex: 0 0 8px; }
   #status.busy { background: #f59e0b; animation: pulse 1s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: .35; } }
+
+  /* Conversation switcher (D-025): dropdown under the ☰ button. */
+  #convpanel {
+    position: absolute; top: 44px; left: 8px; z-index: 10; width: 300px; max-height: 60vh;
+    overflow-y: auto; border: 1px solid rgba(128,128,128,.4); border-radius: 10px;
+    background: Canvas; box-shadow: 0 6px 24px rgba(0,0,0,.25); padding: 4px;
+  }
+  .conv-item {
+    display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px;
+    cursor: pointer; font-weight: 400;
+  }
+  .conv-item:hover { background: rgba(128,128,128,.15); }
+  .conv-item.active { background: rgba(37,99,235,.15); }
+  .conv-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conv-dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(128,128,128,.4); flex: 0 0 7px; }
+  .conv-dot.busy { background: #f59e0b; }
+  .conv-time { font-size: 11px; opacity: .55; flex: 0 0 auto; }
+  .conv-del {
+    border: 0; background: none; color: inherit; opacity: .5; cursor: pointer;
+    font-size: 14px; padding: 0 4px; border-radius: 4px;
+  }
+  .conv-del:hover { opacity: 1; background: rgba(128,128,128,.2); }
+  .conv-empty { padding: 10px; opacity: .5; font-size: 12px; text-align: center; }
+
   #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
   .empty { margin: auto; text-align: center; opacity: .5; font-size: 13px; }
   .msg { max-width: 85%; padding: 6px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
@@ -49,6 +74,10 @@
   .agent ul, .agent ol { margin: 4px 0; padding-left: 22px; }
   .agent a { color: inherit; }
   .event { align-self: center; font-size: 11px; opacity: .6; font-family: ui-monospace, monospace; }
+  /* Origin divider (D-025): where the conversation crossed a page boundary. */
+  .origin { align-self: center; font-size: 11px; opacity: .5; font-style: italic;
+            display: flex; align-items: center; gap: 8px; width: 100%; }
+  .origin::before, .origin::after { content: ""; flex: 1; border-top: 1px solid rgba(128,128,128,.3); }
   form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid rgba(128,128,128,.3); }
   input[type=text] { flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(128,128,128,.4); background: transparent; color: inherit; }
   button { padding: 8px 14px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; cursor: pointer; }
@@ -57,12 +86,15 @@
 </head>
 <body>
 <header>
+  <button id="convs" class="secondary icon" title="conversations">☰</button>
+  <button id="newconv" class="secondary icon" title="new conversation">+</button>
   <span>agent-web</span>
   <span id="ctx"></span>
   <span class="spacer"></span>
   <span id="status" title="idle"></span>
   <button id="stop" class="secondary" title="cancel the running turn">stop</button>
 </header>
+<div id="convpanel" hidden></div>
 <div id="log"><div class="empty" id="empty">Ask something about this page —<br>e.g. “summarise what is on this page”.</div></div>
 <form id="chat">
   <input id="input" type="text" placeholder="say something…" autocomplete="off">
@@ -70,13 +102,15 @@
 </form>
 
 <script type="module">
-import { start, stop } from "./agent-web.js";
+import { start } from "./agent-web.js";
+import { groupByOrigin } from "./store.js";
 
 const log = document.getElementById("log");
 const input = document.getElementById("input");
 const ctx = document.getElementById("ctx");
 const status = document.getElementById("status");
-let agent = null;
+const convPanel = document.getElementById("convpanel");
+let broker = null;
 
 // --- context badge -----------------------------------------------------
 // Standalone (opened directly): say so immediately. Framed by the
@@ -101,9 +135,15 @@ window.addEventListener("agent-web:connected", (e) => {
 });
 
 // --- turn status -------------------------------------------------------
+// Busy is DERIVED (D-025): this tab's own turn, or a live lockfile on the
+// active conversation (which may belong to another tab).
 function setBusy(busy) {
   status.classList.toggle("busy", busy);
   status.title = busy ? "thinking…" : "idle";
+}
+function refreshBusy() {
+  const activeBusy = broker?.active ? broker.store.lockInfo(broker.active.id) != null : false;
+  setBusy(!!(broker?.running || activeBusy));
 }
 
 // --- minimal markdown (D-024) -----------------------------------------
@@ -163,6 +203,152 @@ function add(cls, text, isMarkdown = false) {
   return el;
 }
 
+function addOrigin(label) {
+  document.getElementById("empty")?.remove();
+  const el = document.createElement("div");
+  el.className = "origin";
+  el.textContent = label;
+  log.appendChild(el);
+}
+
+function hostLabel(origin) {
+  if (!origin || origin === "standalone") return "standalone";
+  try { return new URL(origin).hostname; } catch { return origin; }
+}
+
+// --- history rendering (D-025) -----------------------------------------
+// The persisted display log is the source of truth when a conversation is
+// (re)opened: render it with origin dividers. Live events during a turn
+// append incrementally on top (handleEvent in agent-web.js persists them
+// in lockstep, so a re-render always matches what is on screen).
+function renderEntry(entry) {
+  switch (entry.kind) {
+    case "tool_call":
+      add("event", "tool → " + entry.text);
+      break;
+    case "tool_result":
+      add("event", "tool ← " + entry.text.slice(0, 200));
+      break;
+    case "error":
+      add("event", "error: " + entry.text);
+      break;
+    default:
+      if (entry.role === "user") add("user", entry.text);
+      else add("agent", entry.text, true);
+      break;
+  }
+}
+
+function renderConversation(conv) {
+  log.innerHTML = "";
+  const messages = conv ? conv.messages() : [];
+  if (!messages.length) {
+    const hint = document.createElement("div");
+    hint.className = "empty";
+    hint.id = "empty";
+    hint.innerHTML = conv
+      ? "New conversation — ask something about this page."
+      : "Ask something about this page —<br>e.g. “summarise what is on this page”.";
+    log.appendChild(hint);
+    return;
+  }
+  const groups = groupByOrigin(messages);
+  groups.forEach((group, i) => {
+    if (i > 0) addOrigin(`— continued from ${hostLabel(group.origin)} —`);
+    for (const entry of group.messages) renderEntry(entry);
+  });
+  log.scrollTop = log.scrollHeight;
+}
+
+// --- conversation switcher (D-025) --------------------------------------
+function relTime(at) {
+  const s = Math.max(0, Math.round((Date.now() - at) / 1000));
+  if (s < 60) return "now";
+  if (s < 3600) return Math.floor(s / 60) + "m";
+  if (s < 86400) return Math.floor(s / 3600) + "h";
+  return Math.floor(s / 86400) + "d";
+}
+
+function renderConversations() {
+  if (!broker) return;
+  convPanel.innerHTML = "";
+  const metas = broker.conversations();
+  if (!metas.length) {
+    const empty = document.createElement("div");
+    empty.className = "conv-empty";
+    empty.textContent = "no conversations yet";
+    convPanel.appendChild(empty);
+    return;
+  }
+  for (const meta of metas) {
+    const item = document.createElement("div");
+    item.className = "conv-item" + (broker.active && broker.active.id === meta.id ? " active" : "");
+    item.title = meta.hostUrl ? `started from ${meta.hostUrl}` : "standalone";
+
+    const dot = document.createElement("span");
+    dot.className = "conv-dot" + (meta.busy ? " busy" : "");
+    dot.title = meta.busy ? "running" : "idle";
+
+    const title = document.createElement("span");
+    title.className = "conv-title";
+    title.textContent = meta.title;
+
+    const time = document.createElement("span");
+    time.className = "conv-time";
+    time.textContent = relTime(meta.updatedAt);
+
+    const del = document.createElement("button");
+    del.className = "conv-del";
+    del.textContent = "×";
+    del.title = "delete conversation";
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Delete “${meta.title}”?`)) return;
+      broker.store.remove(meta.id);
+      if (broker.active && broker.active.id === meta.id) {
+        broker.active = null;
+        renderConversation(null);
+      }
+      renderConversations();
+      refreshBusy();
+    });
+
+    item.append(dot, title, time, del);
+    item.addEventListener("click", async () => {
+      if (broker.running) return; // assertIdle would throw; just ignore
+      convPanel.hidden = true;
+      try {
+        const conv = await broker.openConversation(meta.id);
+        renderConversation(conv);
+        renderConversations();
+        refreshBusy();
+      } catch (err) {
+        add("event", "open failed: " + err);
+      }
+    });
+    convPanel.appendChild(item);
+  }
+}
+
+document.getElementById("convs").addEventListener("click", () => {
+  convPanel.hidden = !convPanel.hidden;
+  if (!convPanel.hidden) renderConversations();
+});
+document.addEventListener("click", (e) => {
+  if (!convPanel.hidden && !convPanel.contains(e.target) && e.target.id !== "convs") {
+    convPanel.hidden = true;
+  }
+});
+document.getElementById("newconv").addEventListener("click", () => {
+  if (!broker || broker.running) return;
+  convPanel.hidden = true;
+  broker.createConversation({});
+  renderConversation(broker.active);
+  renderConversations();
+  refreshBusy();
+});
+
+// --- live events ---------------------------------------------------------
 function onEvent(json) {
   const ev = JSON.parse(json);
   switch (ev.type) {
@@ -190,11 +376,12 @@ function onEvent(json) {
     case "turn_started": { const el = add("agent", "…"); el.dataset.open = "1"; break; }
     case "turn_done":
     case "turn_error": {
-      setBusy(false);
+      refreshBusy();
       const open = [...log.children].reverse().find(el => el.dataset.open);
       if (open && open.textContent === "…") open.remove(); // placeholder never filled
       else delete open?.dataset.open;
       if (ev.type === "turn_error") add("event", "error: " + ev.error);
+      renderConversations();
       break;
     }
     case "tool_call": add("event", `tool → ${ev.name}(${JSON.stringify(ev.args)})`); break;
@@ -210,7 +397,7 @@ function onEvent(json) {
       const deny = document.createElement("button");
       deny.className = "secondary";
       deny.textContent = "deny";
-      const answer = (ok) => { agent?.reply(ev.id, ok); row.remove(); };
+      const answer = (ok) => { broker?.active?.reply(ev.id, ok); row.remove(); };
       allow.addEventListener("click", () => answer(true));
       deny.addEventListener("click", () => answer(false));
       row.append(allow, deny);
@@ -222,25 +409,58 @@ function onEvent(json) {
   }
 }
 
-async function ensureAgent() {
-  if (!agent) agent = await start({ onEvent });
-  return agent;
+// Store changes (locks, appends, other tabs) refresh the switcher + busy.
+window.addEventListener("agent-web:store", () => {
+  if (!convPanel.hidden) renderConversations();
+  refreshBusy();
+});
+
+// --- boot ----------------------------------------------------------------
+async function boot() {
+  broker = await start({ onEvent });
+  // Reopen the most recent conversation so history is there immediately;
+  // otherwise the first send auto-creates one.
+  const metas = broker.conversations();
+  if (metas.length) {
+    try {
+      const conv = await broker.openConversation(metas[0].id);
+      renderConversation(conv);
+    } catch {
+      broker.active = null;
+    }
+  }
+  renderConversations();
+  refreshBusy();
 }
+boot();
 
 document.getElementById("chat").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = input.value.trim();
-  if (!text) return;
+  if (!text || !broker) return;
   input.value = "";
+  // Auto-create on first send (D-025): no conversation needed to start.
+  if (!broker.active) broker.createConversation({});
+  const conv = broker.active;
   add("user", text);
   setBusy(true);
-  const a = await ensureAgent();
-  try { await a.send(text); } catch (err) { setBusy(false); add("event", "send failed: " + err); }
+  try {
+    await conv.send(text);
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (msg.startsWith("locked:")) {
+      add("event", "busy — this conversation is running in another tab");
+    } else {
+      add("event", "send failed: " + msg);
+    }
+  }
+  refreshBusy();
+  renderConversations();
 });
 
 document.getElementById("stop").addEventListener("click", () => {
-  agent?.stop();
-  setBusy(false); // turn_done may also arrive from the cancel; idempotent
+  broker?.active?.stop();
+  refreshBusy(); // turn_done may also arrive from the cancel; idempotent
 });
 </script>
 </body>

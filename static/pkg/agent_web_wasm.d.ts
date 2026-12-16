@@ -16,6 +16,20 @@ export class Agent {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * The conversation as a JSON string (D-025): lossless `Vec<Message>`
+     * serialization the JS layer persists per conversation and feeds
+     * back via `load_history` when one is opened.
+     */
+    history(): string;
+    /**
+     * Replace the in-memory conversation with a persisted one (D-025:
+     * opening a conversation). Refuses while a turn is running. The
+     * history goes through oi-kit's `fix_conversation` first, so state
+     * left by a crashed tab (dangling tool requests, empty messages)
+     * is repaired before the model ever sees it.
+     */
+    loadHistory(json: string): void;
+    /**
      * Answer a `confirm` event (D-010): allow or deny a tool call.
      */
     reply(id: string, allow: boolean): void;
@@ -76,6 +90,8 @@ export interface InitOutput {
     readonly __wbg_intounderlyingbytesource_free: (a: number, b: number) => void;
     readonly __wbg_intounderlyingsink_free: (a: number, b: number) => void;
     readonly __wbg_intounderlyingsource_free: (a: number, b: number) => void;
+    readonly agent_history: (a: number) => [number, number];
+    readonly agent_loadHistory: (a: number, b: number, c: number) => [number, number];
     readonly agent_reply: (a: number, b: number, c: number, d: number) => void;
     readonly rust_zstd_wasm_shim_calloc: (a: number, b: number) => number;
     readonly rust_zstd_wasm_shim_free: (a: number) => void;
@@ -100,7 +116,7 @@ export interface InitOutput {
     readonly start: (a: any) => [number, number, number];
     readonly wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___js_sys_cd3544bdccff795d___Function_fn_wasm_bindgen_7260969506e07bfa___JsValue_____wasm_bindgen_7260969506e07bfa___sys__Undefined___js_sys_cd3544bdccff795d___Function_fn_wasm_bindgen_7260969506e07bfa___JsValue_____wasm_bindgen_7260969506e07bfa___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___wasm_bindgen_7260969506e07bfa___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_7260969506e07bfa___JsError___true_: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_5b93023f25013439___features__gen_MessageEvent__MessageEvent______true_: (a: number, b: number, c: any) => void;
+    readonly wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_bf016f2b361c1377___features__gen_MessageEvent__MessageEvent______true_: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

@@ -8,7 +8,7 @@ DOCKER_IMAGE ?= agent-web-wasm-build
 CACHE_DIR := $(CURDIR)/.docker-cache
 CERT_DIR := $(CACHE_DIR)/certs
 
-.PHONY: setup build build-native image serve serve-https fake-provider dev test bookmarklet clean
+.PHONY: setup build build-native image serve serve-https fake-provider dev test test-rust test-js bookmarklet clean
 
 setup:
 	@scripts/bootstrap.sh
@@ -53,9 +53,16 @@ fake-provider:
 ## Serve + reminder to rebuild in another shell after `make build`.
 dev: serve
 
+## Both test loops: wasm-side (cargo) and JS store (node, D-025).
+test: test-rust test-js
+
 ## Native tests (no wasm toolchain needed).
-test:
+test-rust:
 	cargo test
+
+## JS-layer tests (D-025 store: injected storage, pure policy — no browser).
+test-js:
+	node --test tests/*.test.mjs
 
 ## P5: minify static/bookmarklet.js into a javascript: URI.
 bookmarklet:

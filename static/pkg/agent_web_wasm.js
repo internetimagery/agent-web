@@ -21,6 +21,40 @@ export class Agent {
         wasm.__wbg_agent_free(ptr, 0);
     }
     /**
+     * The conversation as a JSON string (D-025): lossless `Vec<Message>`
+     * serialization the JS layer persists per conversation and feeds
+     * back via `load_history` when one is opened.
+     * @returns {string}
+     */
+    history() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.agent_history(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Replace the in-memory conversation with a persisted one (D-025:
+     * opening a conversation). Refuses while a turn is running. The
+     * history goes through oi-kit's `fix_conversation` first, so state
+     * left by a crashed tab (dangling tool requests, empty messages)
+     * is repaired before the model ever sees it.
+     * @param {string} json
+     */
+    loadHistory(json) {
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.agent_loadHistory(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Answer a `confirm` event (D-010): allow or deny a tool call.
      * @param {string} id
      * @param {boolean} allow
@@ -581,14 +615,17 @@ function __wbg_get_imports() {
             const ret = arg0.view;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
+        __wbg_warn_228ff2257384d295: function(arg0) {
+            console.warn(arg0);
+        },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 1066, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 1156, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___wasm_bindgen_7260969506e07bfa___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_7260969506e07bfa___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 8, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_5b93023f25013439___features__gen_MessageEvent__MessageEvent______true_);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 10, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_bf016f2b361c1377___features__gen_MessageEvent__MessageEvent______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0) {
@@ -621,8 +658,8 @@ function __wbg_get_imports() {
     };
 }
 
-function wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_5b93023f25013439___features__gen_MessageEvent__MessageEvent______true_(arg0, arg1, arg2) {
-    wasm.wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_5b93023f25013439___features__gen_MessageEvent__MessageEvent______true_(arg0, arg1, arg2);
+function wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_bf016f2b361c1377___features__gen_MessageEvent__MessageEvent______true_(arg0, arg1, arg2) {
+    wasm.wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___web_sys_bf016f2b361c1377___features__gen_MessageEvent__MessageEvent______true_(arg0, arg1, arg2);
 }
 
 function wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___wasm_bindgen_7260969506e07bfa___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_7260969506e07bfa___JsError___true_(arg0, arg1, arg2) {

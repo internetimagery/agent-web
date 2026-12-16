@@ -13,6 +13,8 @@
 //! agent.send("do the thing");   // -> Promise, resolves when the turn ends
 //! agent.stop();                 // cancel the running turn
 //! agent.reply(id, allow);       // answer a `confirm` event (tool approval)
+//! agent.history();              // -> JSON string: the conversation, lossless
+//! agent.loadHistory(json);      // restore a persisted conversation (D-025)
 //! ```
 //!
 //! Everything else (provider, session state, the state machine) is
@@ -266,6 +268,46 @@ impl Agent {
     pub fn reply(&self, id: &str, allow: bool) {
         self.inner.approvals.reply(id, allow);
     }
+
+    /// The conversation as a JSON string (D-025): lossless `Vec<Message>`
+    /// serialization the JS layer persists per conversation and feeds
+    /// back via `load_history` when one is opened.
+    pub fn history(&self) -> String {
+        self.inner.store.conversation_json().to_string()
+    }
+
+    /// Replace the in-memory conversation with a persisted one (D-025:
+    /// opening a conversation). Refuses while a turn is running. The
+    /// history goes through oi-kit's `fix_conversation` first, so state
+    /// left by a crashed tab (dangling tool requests, empty messages)
+    /// is repaired before the model ever sees it.
+    #[wasm_bindgen(js_name = loadHistory)]
+    pub fn load_history(&self, json: &str) -> Result<(), JsValue> {
+        self.load_history_inner(json).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}
+
+impl Agent {
+    /// The load path without the wasm-bindgen error type, so host tests
+    /// (no JS runtime) can drive it.
+    pub fn load_history_inner(&self, json: &str) -> Result<()> {
+        if *self.inner.busy.lock().unwrap() {
+            anyhow::bail!("cannot load history while a turn is running");
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| anyhow::anyhow!("history JSON invalid: {e}"))?;
+        let conversation: Conversation = serde_json::from_value(value)
+            .map_err(|e| anyhow::anyhow!("history is not a conversation: {e}"))?;
+        let (conversation, issues) = oi_kit_provider_types::conversation::fix_conversation(conversation);
+        #[cfg(target_arch = "wasm32")]
+        for issue in &issues {
+            web_sys::console::warn_1(&JsValue::from_str(&format!("history repaired: {issue}")));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = &issues;
+        self.inner.store.reset(conversation);
+        Ok(())
+    }
 }
 
 fn opt_string(options: &JsValue, key: &str) -> Option<String> {
@@ -440,6 +482,36 @@ mod tests {
         assert_eq!(hostname_of("http://localhost:8787/").as_deref(), Some("localhost"));
         assert_eq!(hostname_of("user@host.com").as_deref(), Some("host.com"));
         assert_eq!(hostname_of(""), None);
+    }
+
+    /// D-025: a finished turn's conversation serializes, loads back into
+    /// a fresh agent (through `fix_conversation`), and the next turn sees
+    /// the restored history.
+    #[test]
+    fn history_round_trips_into_a_fresh_agent() {
+        let (inner, _events) = harness(Vec::new());
+        let agent = Agent { inner };
+        futures::executor::block_on(run_turn(&agent.inner, "the magic word is pineapple")).unwrap();
+        let json = agent.history();
+        assert!(json.contains("pineapple"), "history should hold the turn: {json}");
+
+        let (inner2, events2) = harness(Vec::new());
+        let agent2 = Agent { inner: inner2 };
+        agent2.load_history_inner(&json).unwrap();
+        futures::executor::block_on(run_turn(&agent2.inner, "and again?")).unwrap();
+        let second = agent2.history();
+        assert!(second.contains("pineapple"), "restored history must survive: {second}");
+        assert!(second.contains("and again?"));
+        let events = events2.lock().unwrap().clone();
+        assert!(types(&events).contains(&"turn_done".to_string()));
+    }
+
+    #[test]
+    fn history_rejects_garbage() {
+        let (inner, _events) = harness(Vec::new());
+        let agent = Agent { inner };
+        assert!(agent.load_history_inner("not json").is_err());
+        assert!(agent.load_history_inner("{\"nope\": 1}").is_err());
     }
 
     #[test]

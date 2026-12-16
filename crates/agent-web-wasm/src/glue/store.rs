@@ -95,6 +95,20 @@ impl Store {
         self.conversation.lock().unwrap().push(Message::user().with_text(text));
     }
 
+    /// Replace the whole conversation (D-025: switching conversations).
+    pub fn reset(&self, conversation: Conversation) {
+        *self.conversation.lock().unwrap() = conversation;
+    }
+
+    /// The conversation as a JSON value — `Conversation` is a serde
+    /// newtype over `Vec<Message>`, so this is lossless (tool requests,
+    /// responses and metadata included). The JS layer persists it and
+    /// feeds it back through `Store::reset` (via `Agent::loadHistory`).
+    pub fn conversation_json(&self) -> Value {
+        serde_json::to_value(&*self.conversation.lock().unwrap())
+            .unwrap_or_else(|_| Value::Array(Vec::new()))
+    }
+
     pub fn emit(&self, event: Value) {
         (self.listener)(event);
     }

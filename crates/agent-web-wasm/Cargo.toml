@@ -32,4 +32,4 @@ serde-wasm-bindgen = { workspace = true }
 # On wasm32 that path is absent, so enable it here explicitly.
 chrono = { version = "0.4", default-features = false, features = ["now"] }
 wasm-bindgen-futures = { workspace = true }
-web-sys = { workspace = true, features = ["Window", "MessageEvent", "Location", "Request", "RequestInit", "Response", "Headers"] }
+web-sys = { workspace = true, features = ["Window", "MessageEvent", "Location", "Request", "RequestInit", "Response", "Headers", "console"] }
