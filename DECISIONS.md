@@ -299,3 +299,14 @@ peer the same way; standalone = neither, no tools.
 Also added: `make serve-https` (self-signed localhost cert in
 .docker-cache/certs/, stdlib ssl only) because https host pages block
 http iframes as mixed content. This does NOT bypass CSP frame-src.
+
+D-020 addendum: block detection has a fast path — on the iframe's `load`
+event, `contentDocument` accessibility is probed (accessible ⇒ still
+about:blank ⇒ CSP-blocked; SecurityError ⇒ loaded cross-origin ⇒ fine).
+The 3 s hello-watchdog remains as a backstop for browsers where the
+blocked frame never fires `load`. There is no way to *read* a host
+page's CSP up front (response headers are not exposed to JS; only
+`<meta http-equiv>` policies are), so detection is necessarily
+post-hoc. Popup mode runs page tools exactly like iframe mode: the
+bridge is origin-based and replies via `event.source`, and the app
+reaches the page through `window.opener`.

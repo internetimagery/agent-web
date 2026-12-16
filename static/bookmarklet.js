@@ -204,6 +204,28 @@ const DEFAULT_TOOLS = [
   document.body.appendChild(frame);
   frame.focus();
 
+  // Fast-path block detection (D-020): a CSP-blocked iframe stays
+  // about:blank — same-origin, so contentDocument is ACCESSIBLE. A
+  // successfully loaded cross-origin iframe THROWS SecurityError on the
+  // same access. Inverted signal, but fires at load time instead of
+  // waiting out the watchdog.
+  frame.addEventListener("load", () => {
+    let blocked;
+    try {
+      blocked = frame.contentDocument != null; // accessible => about:blank => blocked
+    } catch {
+      blocked = false; // SecurityError => loaded our cross-origin app => fine
+    }
+    if (blocked) {
+      clearTimeout(timer);
+      frame.remove();
+      state.mode = "blocked";
+      showToast();
+    } else {
+      clearTimeout(timer); // loaded; the hello will follow
+    }
+  });
+
   timer = setTimeout(() => {
     // No handshake: the iframe was almost certainly blocked (CSP
     // frame-src) — a loaded app.html always says hello on load.
