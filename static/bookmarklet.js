@@ -24,6 +24,12 @@
 //   parent -> iframe : { source: "agent-web-page", kind: "tool:result",
 //                        id, ok, result }
 
+// Everything lives inside one IIFE: a javascript: URL evaluates as a
+// classic script, so top-level `const` would persist in the page's global
+// lexical scope and a second click would throw "redeclaration of const
+// HOST". Closure scope makes the bookmarklet safely re-clickable.
+(() => {
+
 const HOST = "http://localhost:8787";
 const IFRAME_ID = "agent-web-frame";
 
@@ -59,7 +65,6 @@ const DEFAULT_TOOLS = [
   },
 ];
 
-(() => {
   // Cross-click state (survives until page navigation).
   const state = (window.__agentWeb = window.__agentWeb || {});
   const popupOpen = () => state.win && !state.win.closed;
@@ -152,7 +157,7 @@ const DEFAULT_TOOLS = [
 
   const openPopup = () => {
     removeToast();
-    const w = window.open(HOST + "/app.html", "agent-web-popup", "width=480,height=680");
+    const w = window.open(HOST + "/app.html", "agent-web-popup", "width=960,height=680");
     if (w) {
       state.win = w;
       state.mode = "popup";
@@ -198,7 +203,7 @@ const DEFAULT_TOOLS = [
   frame.id = IFRAME_ID;
   frame.src = HOST + "/app.html";
   frame.style.cssText =
-    "position:fixed;bottom:12px;right:12px;width:480px;height:680px;" +
+    "position:fixed;bottom:12px;right:12px;width:960px;height:680px;" +
     "z-index:2147483647;border:1px solid #888;border-radius:12px;" +
     "box-shadow:0 8px 32px rgba(0,0,0,.35);background:transparent;";
   document.body.appendChild(frame);
