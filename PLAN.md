@@ -243,7 +243,21 @@ crates/agent-web-wasm/src/
 └── tools/        # page tools over the postMessage bridge (P4)
 ```
 
-### 2.6 Phases (unchanged order, pillar-tagged)
+### 2.6 Future: oi-kit crate integration (noted, not scheduled)
+- **Compaction** via `oi-kit-context-management`: `summarize` (one
+  standalone summary request) / `compact` (trait API:
+  `CompactionInput`/`CompactionOutput` read + write back our own
+  conversation) / `CompactingProvider`. Needed once conversations grow
+  past a model's context window; interacts with D-025's 200-message
+  cap and the ~5 MB localStorage budget — compaction keeps stored
+  history small *and* the model's window viable. Candidate for P3/P4.
+- **Providers** via `oi-kit-providers` (+ `oi-kit-provider-types`):
+  see P2 note — reuse vs thin adapter decided there (D-006).
+- Both are wasm-host candidates already (oi-kit is the whole point of
+  the pinned crate); check feature flags for wasm32 before committing
+  to either (cf. D-016/D-018 toolchain constraints).
+
+### 2.7 Phases (unchanged order, pillar-tagged)
 - **P1** oi-kit integration, fake provider, wasm build pipeline.
   *(Pillar 1+2)* — **first pass done**: real StateMachine over an
   in-memory store, scripted fake provider, host-tool dispatch over the
@@ -256,7 +270,10 @@ crates/agent-web-wasm/src/
 - **P2a** OpenAI-compatible provider adapter: oi-kit `Provider` trait →
   fetch to `/v1/chat/completions` with `config {model, baseUrl}` (D-013);
   validated against `make fake-provider` (D-022) so P2 = "swap baseUrl".
-- **P2** real provider + streaming deltas/usage. *(Pillar 2)*
+- **P2** real provider + streaming deltas/usage. *(Pillar 2)* — before
+  hand-rolling, evaluate `oi-kit-providers` (existing adapters:
+  anthropic, azure_foundry, databricks, …) vs a thin fetch adapter;
+  feeds the D-006 decision.
 - **P3** localStorage persistence + **multiple conversations** (D-025,
   proposed: Conversation objects, cross-tab locks, unload guard) +
   settings UI (D-023: in-panel gear view, provider presets, user tools
