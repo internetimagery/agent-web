@@ -43,8 +43,9 @@ serve-https:
 	@scripts/make-cert.sh
 	python3 scripts/serve.py --port $(HTTPS_PORT) --tls-cert $(CERT_DIR)/cert.pem --tls-key $(CERT_DIR)/key.pem
 
-## Fake OpenAI-compatible provider (D-022): canned responses, keyword
-## tool calls ([tool], [usage N], [err]), SSE streaming, CORS *.
+## Fake OpenAI-compatible provider (D-022): canned responses, shell-ish
+## commands (`list tools`, `call NAME key=value`), [usage N], [err],
+## SSE streaming, CORS *.
 ## Point the agent's config baseUrl at http://127.0.0.1:$(FAKE_PORT)/v1.
 fake-provider:
 	python3 scripts/fake_openai.py --port $(FAKE_PORT)

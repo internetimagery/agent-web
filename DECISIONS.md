@@ -345,12 +345,23 @@ For end-to-end testing without API keys or CORS gambles, the repo ships
 and non-stream), `GET /v1/models`, CORS `*`. Replies are canned, but
 keywords in the user's text drive the interesting paths:
 
-- `[tool]` / `[tool NAME]` → `tool_calls` reply (default `page_info`),
-  exercising the full tool loop through the page bridge;
+Shell-ish commands in the user's text (faster to type than prose):
+
+- `list tools` / `help` / `?` → lists the tools from the request's
+  OpenAI `tools` field (so P2a must forward tools; falls back to
+  `page_info`, `run_js` when absent) plus a help blurb;
+- `call NAME key=value ...` → `tool_calls` reply for NAME; arguments
+  are shlex-parsed (`key=value` pairs, quotes work; bare tokens are
+  ignored with a note). Unknown tool → canned "no such tool" listing
+  what's available;
+- `[tool]` / `[tool NAME]` → legacy bracket form of `call` (kept);
 - a follow-up request whose last message is a `tool` result → canned
   summary of that result (exercises tool_result → next inference);
 - `[usage N]` → usage numbers use N as prompt_tokens;
 - `[err]` → HTTP 500 (exercises turn_error in the panel).
+
+Canned replies suggest the next commands to try, so the test loop is
+self-documenting in the panel.
 
 This is the default "test provider" for development; the real provider
 choice stays open (D-006). The P2a provider adapter (oi-kit Provider →

@@ -7,12 +7,18 @@ format for the agent to hold a conversation without an API key:
   POST /v1/chat/completions   (stream: true|false)
   GET  /v1/models
 
-Behaviour is driven by keywords in the last user message:
+Behaviour is driven by keywords/commands in the last user message
+(shell-ish, because typing them is faster than prose):
 
-  [tool]        → reply with a tool_calls for `page_info`
-  [tool NAME]   → same, but calls the named tool
-  [usage N]     → usage numbers use N as prompt_tokens
-  [err]         → reply with an error status (test turn_error path)
+  list tools / help / ?   → list the tools from the request's `tools`
+                            field (falls back to page_info, run_js)
+  call NAME key=value ... → reply with a tool_calls for NAME; args are
+                            shlex-parsed key=value pairs (quotes work)
+  [tool] / [tool NAME]    → same as `call`, legacy bracket form
+  [usage N]               → usage numbers use N as prompt_tokens
+  [err]                   → reply with an error status (turn_error path)
+
+Replies also suggest the next commands to try.
 
 A follow-up request whose last message is a `tool` result gets a canned
 summary of that result, which exercises the tool_result → next-inference
@@ -25,20 +31,34 @@ directly from any origin.
 import argparse
 import json
 import re
+import shlex
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+DEFAULT_TOOLS = ["page_info", "run_js"]
+
 CANNED = [
-    "Hello! I'm the fake agent — a canned model for testing. Try typing "
-    "`[tool]` to make me call a page tool, or `[usage 123]` to see usage numbers.",
+    "Hello! I'm the fake agent — a canned model for testing. Try "
+    "`list tools`, then `call page_info`, or `[usage 123]` for usage numbers.",
     "I read your message. This reply is canned: no model, no keys, just "
-    "keywords. `[tool]` triggers a tool call, `[err]` triggers a failure.",
+    "commands. `list tools` shows what's available, `call NAME key=value` "
+    "runs one, `[err]` triggers a failure.",
     "Testing, testing. The panel, the bridge and the tool loop all work "
-    "against me — that's the point. Ask again for another canned line.",
+    "against me — that's the point. `list tools` or `help` for options.",
     "Nice turn! Each request here is stateless; the conversation lives in "
-    "the agent. Use `[tool]` to exercise the page-side tool path.",
+    "the agent. Try `call run_js document.title` to exercise the bridge.",
 ]
+
+HELP = (
+    "Commands:\n"
+    "- `list tools` (or `help`) — show available tools\n"
+    "- `call NAME key=value ...` — call a tool (quotes OK: `call run_js "
+    "\"document.title\"`)\n"
+    "- `[usage N]` — force usage numbers\n"
+    "- `[err]` — make me fail\n"
+    "Anything else gets a canned reply."
+)
 
 _state = {"turn": 0}
 
@@ -59,9 +79,44 @@ def _last_text(messages):
     return ""
 
 
-def _decide(messages):
+def _tool_names(tools):
+    """Tool names from the request's OpenAI `tools` field, or a default."""
+    names = []
+    for t in tools if isinstance(tools, list) else []:
+        fn = t.get("function") if isinstance(t, dict) else None
+        if isinstance(fn, dict) and fn.get("name"):
+            names.append(fn["name"])
+    return names or DEFAULT_TOOLS
+
+
+def _tool_call(name, args):
+    return {
+        "id": f"call_fake_{uuid.uuid4().hex[:8]}",
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args)},
+    }
+
+
+def _parse_call_args(rest):
+    """shlex-parse `key=value ...` into a dict; bare tokens are ignored
+    with a note (tools here are schema-driven, positionals don't map)."""
+    args, bare = {}, []
+    try:
+        tokens = shlex.split(rest)
+    except ValueError:
+        return None, "unbalanced quotes in call arguments"
+    for tok in tokens:
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            args[k] = v
+        else:
+            bare.append(tok)
+    return args, (" (ignored bare tokens: " + " ".join(bare) + ")") if bare else ""
+
+
+def _decide(req):
     """Return (message_dict, finish_reason, usage_override)."""
-    msgs = messages if isinstance(messages, list) else []
+    msgs = req.get("messages") if isinstance(req.get("messages"), list) else []
     last = msgs[-1] if msgs else {}
 
     # Tool-result follow-up: summarise what the page sent back.
@@ -78,21 +133,53 @@ def _decide(messages):
         )
 
     text = _last_text(msgs)
-    low = text.lower()
+    low = text.lower().strip()
+    names = _tool_names(req.get("tools"))
 
     if "[err]" in low:
         raise RuntimeError("fake provider: [err] keyword — pretending to fail")
 
+    # list tools / help / ?
+    if low in ("list tools", "list", "tools", "help", "?"):
+        lines = [f"Tools ({'from request' if req.get('tools') else 'defaults'}):"]
+        lines += [f"- {n}" for n in names]
+        lines.append(HELP)
+        return ({"role": "assistant", "content": "\n".join(lines)}, "stop", None)
+
+    # call NAME key=value ...  (shell-ish)
+    m = re.match(r"(?:call|run)\s+([A-Za-z0-9_-]+)\s*(.*)$", text, re.IGNORECASE)
+    if m:
+        name, rest = m.group(1), m.group(2)
+        if names and name not in names:
+            return (
+                {
+                    "role": "assistant",
+                    "content": f"No tool named `{name}`. Available: "
+                    + ", ".join(f"`{n}`" for n in names)
+                    + ".\nTry `list tools`.",
+                },
+                "stop",
+                None,
+            )
+        args, note = _parse_call_args(rest)
+        if args is None:
+            return (
+                {"role": "assistant", "content": f"Bad arguments: {note}"},
+                "stop",
+                None,
+            )
+        return (
+            {"role": "assistant", "content": None, "tool_calls": [_tool_call(name, args)]},
+            "tool_calls",
+            None,
+        )
+
+    # Legacy bracket form: [tool] / [tool NAME]
     m = re.search(r"\[tool(?:\s+([A-Za-z0-9_-]+))?\]", text)
     if m:
         name = m.group(1) or "page_info"
-        call = {
-            "id": f"call_fake_{uuid.uuid4().hex[:8]}",
-            "type": "function",
-            "function": {"name": name, "arguments": "{}"},
-        }
         return (
-            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "assistant", "content": None, "tool_calls": [_tool_call(name, {})]},
             "tool_calls",
             None,
         )
@@ -162,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
         created = int(time.time())
 
         try:
-            message, finish_reason, usage_forced = _decide(req.get("messages", []))
+            message, finish_reason, usage_forced = _decide(req)
         except Exception as e:
             self._json(500, {"error": {"message": str(e), "type": "server_error"}})
             return
