@@ -516,3 +516,19 @@ fast loops. (Browser-level tests stay deferred per D-019.)
 P2a (provider adapter) proceeds against today's single-conversation
 API; the Conversation refactor lands in P3 together with the settings
 view (D-023) and panel/markdown (D-024).
+
+## D-026 — Reuse-first: agent_web is browser glue, not a reimplementation (accepted)
+
+User direction (2026-12-16): reuse as much of the oi-kit family as
+possible. This project glues oi-kit together for the browser, with a
+few browser-domain tweaks (page bridge, panel UI, localStorage
+persistence, CSP/popup realities). It does not reimplement agent
+machinery.
+
+Practical rule: before building feature X, check whether oi-kit already
+has X — the StateMachine's middleware modules (steer, tool_approval,
+subagent, max_turns, …) and the provider-types utilities (retry,
+request_log, context_limit, permission) are the pattern. Survey of
+what's available and what's a fit: PLAN.md §2.6. Exceptions are
+browser-domain only, and each such exception should say why oi-kit
+can't cover it (e.g. the page bridge, which is inherently host-side).

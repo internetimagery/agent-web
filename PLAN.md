@@ -180,6 +180,14 @@ user could reasonably want to configure goes through the iframe UI
 API. The API exists for the *page*, and pages need exactly: start, talk,
 stop, answer-confirmations.
 
+Principle (D-026): **agent_web is glue, not a reimplementation.** The
+oi-kit family already contains the agent machinery — reuse it wherever
+possible; this project glues it together for the browser, adding only
+browser-domain tweaks (the bridge, the panel, localStorage, CSP/popup
+realities). Before building feature X, check whether oi-kit already has
+X (the StateMachine's middleware modules — steer, tool_approval,
+subagent, max_turns… — are the pattern; see §2.6).
+
 ### 2.1 The complete API (D-010/D-013 — implemented in the stub)
 ```js
 const agent = AgentWeb.start({
