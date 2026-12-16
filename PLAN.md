@@ -318,6 +318,25 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   - **unkernel** (GPL-2.0, ~1 month old): real Linux kernel compiled to
     wasm + Zig arm64 interpreter, ~10 MB, embeddable via npm SDK. Only
     worth it for unmodified distro binaries — sledgehammer for tool glue.
+    **Strategic note (user, 2026-12-17 — "think about", nothing adopted):**
+    unkernel is the one option that could *collapse* the stack rather than
+    extend it. With a real Linux in the wasm, the agent itself could be an
+    off-the-shelf one (any bash-native agent CLI running unmodified inside
+    the kernel), and what remains for us is purely page orchestration: the
+    host bridge, event bus, conversation storage, provider/CORS plumbing,
+    approval gating, and the UI. That would retire most of the custom
+    glue (VFS, builtins, ShellTools, and possibly the agent loop itself).
+    Open questions before this is ever more than a thought: (a) GPL-2.0
+    copyleft vs. our distribution model — the current wasm is MIT-leaning
+    (brush is MIT); (b) network egress — an off-the-shelf agent inside the
+    kernel still needs to reach a model endpoint and the page, and
+    unkernel's syscall/network story for that is unverified; (c) tool
+    bridging — page tools (`run_js`, `page_info`) would have to cross the
+    kernel boundary, which is exactly the orchestration surface that
+    survives either way; (d) ~10 MB payload vs. the current 3.7 MB wasm.
+    If ever revisited, the cheap test is: run one known agent CLI under
+    unkernel in a browser and measure (1) egress, (2) page-bridge
+    feasibility, (3) startup latency.
   - **Middle path if the surface ever pays off**: 2–3 uutils-style
     coreutils (grep/ripgrep/curl) compiled to wasm32-wasi over an
     OPFS-backed VFS (not localStorage — 5 MB cap too small for a real
