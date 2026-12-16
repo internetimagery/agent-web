@@ -66,7 +66,7 @@ let agent = null;
 // Standalone (opened directly): say so immediately. Framed by the
 // bookmarklet: show "connecting" until agent-web.js reports the handshake
 // result (which happens on first start()).
-if (window.parent === window) {
+if (window.parent === window && !window.opener) {
   ctx.textContent = "standalone";
   ctx.title = "opened directly — no host page, no page tools";
 } else {

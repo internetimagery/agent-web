@@ -22,6 +22,15 @@ const HELLO_TIMEOUT_MS = 1500;
 let ready = null;
 let agent = null;
 
+// Who answers the handshake? Framed by the bookmarklet: window.parent.
+// Opened as a popup (CSP-blocked iframe fallback): window.opener.
+// Standalone: nobody.
+function peer() {
+  if (window.parent !== window) return window.parent;
+  if (window.opener && window.opener !== window) return window.opener;
+  return null;
+}
+
 // Ask the host page for { url, tools }. Resolves null when there is no
 // bridge to answer (standalone use).
 function handshake() {
@@ -33,8 +42,8 @@ function handshake() {
         resolve(info);
       }
     };
-    // Standalone: window.parent is ourselves; nobody will answer.
-    if (window.parent === window) {
+    const target = peer();
+    if (!target) {
       finish(null);
       return;
     }
@@ -47,7 +56,7 @@ function handshake() {
       finish({ url: msg.url, tools: msg.tools || [] });
     });
     try {
-      window.parent.postMessage({ source: "agent-web", kind: "hello" }, "*");
+      target.postMessage({ source: "agent-web", kind: "hello" }, "*");
     } catch {
       clearTimeout(timer);
       finish(null);
@@ -55,14 +64,29 @@ function handshake() {
   });
 }
 
+// Eager, memoized handshake: runs at module load so the page-side bridge
+// learns about us immediately (the bookmarklet uses the hello to detect
+// CSP-blocked iframes) and the UI can show its context badge before the
+// first message. start() awaits the same promise.
+const connected = (() => {
+  const framed = !!peer();
+  const p = handshake();
+  p.then((page) => {
+    // Only announce when there *is* a bridge to talk to: standalone stays
+    // silent so the UI keeps its "standalone" badge (null detail would
+    // mean "framed but the handshake timed out" → "no host page").
+    if (framed) window.dispatchEvent(new CustomEvent("agent-web:connected", { detail: page }));
+  });
+  return p;
+})();
+
 export async function start({ onEvent }) {
   if (!ready) ready = init();
   await ready;
   if (agent) agent.stop();
-  const page = await handshake();
+  const page = await connected;
   // Let the UI show where the agent is running (host page or standalone)
   // without widening the wasm API: detail = { url, tools } | null.
-  window.dispatchEvent(new CustomEvent("agent-web:connected", { detail: page }));
   agent = wasmStart({
     onEvent,
     pageUrl: page ? page.url : undefined,

@@ -278,3 +278,24 @@ is kept for manual bookmarklet testing.
 Operational note: never run make targets with sudo — the containers run as
 the invoking uid by design; under sudo they run as root and leave
 root-owned files in .docker-cache/.
+
+## D-020 — Popup-window fallback for CSP-blocked iframes (accepted; amends D-015)
+
+Testing the bookmarklet on github.com showed the host page's CSP
+(`frame-src https://viewscreen.githubusercontent.com …`) blocks any
+third-party iframe — no server-side change (http/https, headers, certs)
+can fix that. Decision: the bookmarklet tries the iframe first; if the
+app's `hello` has not arrived within 3 s (a loaded app.html always says
+hello eagerly at module load), the dead iframe is removed and a toast
+offers "Open agent in new window". The popup must open from a real click
+(delayed `window.open` trips popup blockers), hence the toast + button
+rather than an automatic fallback.
+
+Protocol change (D-015): the peer is `window.parent` when framed,
+`window.opener` when popped up; message shapes are unchanged. Both
+agent-web.js (handshake) and bridge.rs (tool:call dispatch) select the
+peer the same way; standalone = neither, no tools.
+
+Also added: `make serve-https` (self-signed localhost cert in
+.docker-cache/certs/, stdlib ssl only) because https host pages block
+http iframes as mixed content. This does NOT bypass CSP frame-src.

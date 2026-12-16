@@ -145,6 +145,7 @@ impl Bridge {
     /// completion value as a string.
     #[cfg(target_arch = "wasm32")]
     pub async fn call_tool(&self, name: &str, args: &JsonObject) -> Result<String, String> {
+        use wasm_bindgen::JsCast;
         let id = format!("tc-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.pending.lock().unwrap().insert(id.clone(), tx);
@@ -159,11 +160,32 @@ impl Bridge {
         // targetOrigin "*": the payload is tool args the page already owns,
         // and the page bridge checks OUR origin before answering. Tightening
         // this needs the deployment origin at runtime (P5).
+        //
+        // Peer selection mirrors agent-web.js: framed → parent; popup
+        // (CSP-blocked iframe fallback) → opener; standalone → none.
+        // `parent()` returns Some(self) for a top-level window, so compare
+        // object identity (Object.is) to tell "framed" from "top-level".
         let parent = window
             .parent()
-            .map_err(|e| format!("no parent window: {e:?}"))?
-            .ok_or_else(|| "no parent window".to_string())?;
-        parent
+            .map_err(|e| format!("no parent window: {e:?}"))?;
+        let framed = parent
+            .as_ref()
+            .map(|w| js_sys::Object::is(w.as_ref(), window.as_ref()))
+            .unwrap_or(false);
+        // web-sys 0.3.107: opener() is a raw JsValue (null when there is
+        // no opener), not Option<Window> — cast after the null check.
+        let target = if framed {
+            parent
+        } else {
+            let opener = window.opener().map_err(|e| format!("no opener window: {e:?}"))?;
+            if opener.is_object() {
+                Some(opener.unchecked_into::<web_sys::Window>())
+            } else {
+                None
+            }
+        }
+        .ok_or_else(|| "no host page (standalone)".to_string())?;
+        target
             .post_message(&wasm_bindgen::JsValue::from_str(&message.to_string()), "*")
             .map_err(|e| format!("postMessage failed: {e:?}"))?;
         rx.await.map_err(|_| "bridge lost the call".to_string())?

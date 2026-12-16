@@ -60,10 +60,21 @@ const DEFAULT_TOOLS = [
 ];
 
 (() => {
-  // Toggle: remove the iframe if it's already open.
+  // Cross-click state (survives until page navigation).
+  const state = (window.__agentWeb = window.__agentWeb || {});
+  const popupOpen = () => state.win && !state.win.closed;
+
+  // Toggle off: close whatever we opened.
   const existing = document.getElementById(IFRAME_ID);
   if (existing) {
     existing.remove();
+    state.mode = null;
+    return;
+  }
+  if (popupOpen()) {
+    state.win.close();
+    state.win = null;
+    state.mode = null;
     return;
   }
 
@@ -128,6 +139,60 @@ const DEFAULT_TOOLS = [
     });
   }
 
+  // --- CSP fallback: iframe may be blocked by the host page's CSP
+  // (frame-src). A blocked iframe fires no handshake, so if no `hello`
+  // arrives within FALLBACK_MS we tear it down and offer a popup window
+  // instead. The popup must be opened from a real click (delayed
+  // window.open trips popup blockers), hence the toast + button.
+  const FALLBACK_MS = 3000;
+  let timer = null;
+  let toast = null;
+
+  const removeToast = () => { toast?.remove(); toast = null; };
+
+  const openPopup = () => {
+    removeToast();
+    const w = window.open(HOST + "/app.html", "agent-web-popup", "width=420,height=640");
+    if (w) {
+      state.win = w;
+      state.mode = "popup";
+    } else {
+      showToast("Pop-up blocked — allow pop-ups for this site, then click the bookmark again.");
+    }
+  };
+
+  const showToast = (text) => {
+    removeToast();
+    toast = document.createElement("div");
+    toast.style.cssText =
+      "position:fixed;bottom:12px;right:12px;z-index:2147483647;" +
+      "max-width:320px;padding:12px 14px;border-radius:12px;" +
+      "background:#1f2937;color:#fff;font:13px/1.5 system-ui,sans-serif;" +
+      "box-shadow:0 8px 32px rgba(0,0,0,.35);";
+    const p = document.createElement("div");
+    p.textContent = text || "This site blocks embedded panels (CSP).";
+    const btn = document.createElement("button");
+    btn.textContent = "Open agent in new window";
+    btn.style.cssText =
+      "margin-top:8px;padding:6px 12px;border:0;border-radius:8px;" +
+      "background:#2563eb;color:#fff;font-weight:600;cursor:pointer;";
+    btn.addEventListener("click", openPopup);
+    toast.append(p, btn);
+    document.body.appendChild(toast);
+  };
+
+  // Watch for the app's hello (installed once per page).
+  if (!state.helloWatch) {
+    state.helloWatch = true;
+    window.addEventListener("message", (event) => {
+      if (event.origin !== new URL(HOST).origin) return;
+      const msg = event.data;
+      if (!msg || msg.source !== "agent-web" || msg.kind !== "hello") return;
+      clearTimeout(timer);
+      removeToast();
+    });
+  }
+
   // The iframe: our origin, our storage, our GUI, our keys.
   const frame = document.createElement("iframe");
   frame.id = IFRAME_ID;
@@ -138,4 +203,12 @@ const DEFAULT_TOOLS = [
     "box-shadow:0 8px 32px rgba(0,0,0,.35);background:#fff;";
   document.body.appendChild(frame);
   frame.focus();
+
+  timer = setTimeout(() => {
+    // No handshake: the iframe was almost certainly blocked (CSP
+    // frame-src) — a loaded app.html always says hello on load.
+    document.getElementById(IFRAME_ID)?.remove();
+    state.mode = "blocked";
+    showToast();
+  }, FALLBACK_MS);
 })();
