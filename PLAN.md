@@ -339,12 +339,17 @@ The user's journey is three moments; design each one.
   `storage`-event sync across tabs; a running conversation shows as
   "running in another tab" and send is refused elsewhere; stale after
   ~15 s (crash backstop).
-- **Host binding**: a conversation runs only from a tab whose host page
-  matches its `hostUrl` (tools are page-bound); otherwise read-only.
+- **Cross-page continuation is a feature**: `hostUrl` is reference
+  metadata, not a binding — any tab may continue a conversation, and
+  the tools offered are the *current* page's (credentials + tools
+  travel with the page, history travels with the conversation).
 - **Unload guard**: `beforeunload` native popup while a turn is running
-  in this tab (the runtime dies with the tab); `pagehide` clears locks.
-- JS-layer concern (store + locks + Conversation objects); wasm keeps
-  per-conversation StateMachines opened with persisted history.
+  in this tab (like an unfinished form — the browser interjects);
+  `pagehide` clears locks.
+- JS-layer concern (store + locks + Conversation objects) with the
+  storage backend **injected** and lock/cap logic pure → testable in
+  plain node (no browser, no wasm); wasm keeps per-conversation
+  StateMachines opened with persisted history.
 
 ---
 

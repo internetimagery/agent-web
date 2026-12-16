@@ -460,13 +460,20 @@ with a `locked` error. Locks are considered **stale after ~15 s**
 without a heartbeat (crash backstop; the `pagehide` cleanup is the
 happy path). Tab identity = random per-tab id.
 
-### Host binding (opinionated)
+### Cross-page continuation is a feature (not blocked)
 
-A conversation records the `hostUrl` it was created on. It can be
-*viewed* from any tab of our origin, but only *run* from a tab whose
-host page matches (page tools are bound to that page's bridge);
-mismatch → read-only view with a notice. Standalone conversations run
-standalone only. This keeps tool dispatch honest without new plumbing.
+A conversation records the `hostUrl` it was created on, but that is
+**reference metadata, not a binding**: any tab of our origin may
+continue it, and the tools offered are whatever the *current* page's
+bridge provides. The point: continuing a chat while logged into another
+site brings that site's credentials and tools to the conversation —
+the history travels, the capabilities are local. A conversation opened
+standalone gains page tools once continued from a page; a page-created
+one keeps working from any page (missing tools simply aren't offered —
+per-conversation toggles from D-023 intersect with the current page's
+tool set). The panel shows where a conversation was opened vs where it
+is running, so surprises stay visible. The per-conversation *lock*
+(running elsewhere) still applies across tabs regardless of host.
 
 ### Unload guard
 
@@ -477,13 +484,22 @@ the tab — there is no server to finish it). `pagehide` also removes
 this tab's locks. Same applies in popup mode: closing the popup ends
 the run, so the guard covers it.
 
-### Where the code lives
+### Where the code lives — and why the store must test without wasm
 
 Persistence, locking, cross-tab sync and the Conversation objects are
 **JS-layer** (agent-web.js + a small store module); wasm keeps the
 opinionated core — per-conversation StateMachines, opened with
-persisted `history` via `start()`/`openConversation()`. This keeps the
-5 host tests meaningful and localStorage logic testable without wasm.
+persisted `history` via `start()`/`openConversation()`.
+
+Testability is a requirement, not a bonus: the store takes its storage
+backend **injected** (default `localStorage`, in production), and the
+interesting logic — caps, eviction, lock acquire/heartbeat/staleness,
+index ordering — is pure functions of (state, now). That makes the
+whole store testable in plain **node** against a Map-backed shim: no
+browser, no wasm, no DOM. Wasm-side tests stay as they are (5 host
+tests over the StateMachine with an in-memory store); persistence never
+enters the wasm crate, so `cargo test` and `node --test` remain the two
+fast loops. (Browser-level tests stay deferred per D-019.)
 
 ### Ordering
 
