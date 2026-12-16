@@ -217,9 +217,11 @@ const DEFAULT_TOOLS = [
   frame.addEventListener("load", () => {
     let blocked;
     try {
-      blocked = frame.contentDocument != null; // accessible => about:blank => blocked
+      // accessible => about:blank => blocked
+      blocked = frame.contentDocument != null;
     } catch {
-      blocked = false; // SecurityError => loaded our cross-origin app => fine
+      // SecurityError => loaded our cross-origin app => fine
+      blocked = false;
     }
     if (blocked) {
       clearTimeout(timer);
@@ -227,7 +229,8 @@ const DEFAULT_TOOLS = [
       state.mode = "blocked";
       showToast();
     } else {
-      clearTimeout(timer); // loaded; the hello will follow
+      // loaded; the hello will follow
+      clearTimeout(timer);
     }
   });
 

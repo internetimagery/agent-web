@@ -109,9 +109,22 @@ fetch("./bookmarklet.js")
     let patched = src.replace(hostRe, `const HOST = ${JSON.stringify(location.origin)};`);
     // Strip whole-line comments: the bookmarklet payload should be code,
     // not docs (smaller link, and it avoids starting with "javascript://").
-    // Safe here because bookmarklet.js has no trailing or block comments.
+    // Safe here because bookmarklet.js keeps every comment on its own line
+    // (no trailing or block comments) — verified by the comment-token scan
+    // in the test suite.
     patched = patched.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
-    const code = "javascript:" + patched;
+    // Prefer a single-line payload: bookmark storage can mangle newlines
+    // (paste-into-location-field, old minified copies), and a one-line
+    // payload with zero comment tokens is immune — a surviving `//` would
+    // otherwise swallow the rest of the line. Validate before shipping;
+    // fall back to the multi-line form if collapsing broke anything.
+    const compiles = (body) => {
+      try { new Function(body); return true; } catch { return false; }
+    };
+    const collapsed = patched.split("\n").join(" ");
+    const body = compiles(collapsed) ? collapsed : patched;
+    if (!compiles(body)) throw new Error("generated bookmarklet failed to compile");
+    const code = "javascript:" + body;
     document.getElementById("bm").href = code;
     document.getElementById("bm-host").textContent = location.origin;
     document.getElementById("bm-origin").textContent = location.origin;
