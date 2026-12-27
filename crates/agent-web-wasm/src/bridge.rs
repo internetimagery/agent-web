@@ -169,6 +169,7 @@ impl Bridge {
     /// completion value as a string.
     #[cfg(target_arch = "wasm32")]
     pub async fn call_tool(&self, name: &str, args: &JsonObject) -> Result<String, String> {
+        use serde::Serialize;
         use wasm_bindgen::JsCast;
         let id = format!("tc-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let message = json!({
@@ -179,9 +180,11 @@ impl Bridge {
             "args": Value::Object(args.clone()),
         });
         // postMessage delivers structured-clone data: the bookmarklet
-        // reads `.source`, `.kind`, etc. off `event.data`, so send a real
-        // JS object, never a JSON string.
-        let payload = serde_wasm_bindgen::to_value(&message)
+        // reads `.source`, `.kind`, etc. off `event.data`, so send plain
+        // JS objects recursively (including nested args), never ES Maps
+        // or a JSON string. json_compatible also emits null for missing.
+        let payload = message
+            .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
             .map_err(|e| format!("tool:call serialization failed: {e}"))?;
         let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
         // targetOrigin "*": the payload is tool args the page already owns,
