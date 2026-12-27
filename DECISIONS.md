@@ -375,6 +375,10 @@ D-013) makes the fake server reachable, so P2 becomes "swap baseUrl".
 
 ## D-023 — Settings page scope (DEFERRED — user 2026-12-16: settings kicked down the road; provider stays hardcoded to the fake endpoint, D-022. Design below remains the proposal for when it returns.)
 
+**Amended 2026-12-27:** the provider-settings slice has landed as D-031;
+user tools JSON, per-conversation tool toggles, danger zone, and About
+remain deferred.
+
 Settings live **in-panel**: a gear in the app.html header swaps the chat
 view for a settings view (same origin, no navigation, no new page).
 
@@ -909,9 +913,9 @@ deferred.
   `config.apiKey` (alongside `model`/`baseUrl`); it never travels through
   the host page, popup, bridge, tool calls, events, or history. Callers
   passing no `config` keep the previous runtime defaults. Rust contract
-  being implemented in parallel: wasm `start()` accepts
-  `config: {model, baseUrl, apiKey?}`; optional apiKey, blank/absent = no
-  auth, Bearer header added server-side.
+  (implemented in `8478011`, wasm rebuilt in `816d586`): wasm `start()`
+  accepts `config: {model, baseUrl, apiKey?}`; optional apiKey,
+  blank/absent = no auth, Bearer header added server-side.
 
 **Verification**: 10 new node tests (`tests/settings.test.mjs`: presets
 incl. 9931, URL/required-field validation, versioned round-trip, corrupt/
