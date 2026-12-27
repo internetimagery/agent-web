@@ -9,6 +9,8 @@
 // (fetch exists only there). Each target compiles exactly one.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fake;
+#[cfg(any(target_arch = "wasm32", test))]
+pub mod auth;
 #[cfg(target_arch = "wasm32")]
 pub mod openai_provider;
 #[cfg(not(target_arch = "wasm32"))]

@@ -8,7 +8,8 @@
 //! The default base URL points at `make fake-provider` (scripts/
 //! fake_openai.py), so the whole loop — inference, tool calls, usage — is
 //! testable without keys or network. Settings UI (D-023) is deferred;
-//! `config.baseUrl` / `config.model` from D-013 already override.
+//! `config.baseUrl` / `config.model` / `config.apiKey` from D-013 already
+//! override.
 
 use async_trait::async_trait;
 use oi_kit_provider_types::base::{stream_from_single_message, MessageStream, Provider};
@@ -20,16 +21,22 @@ use oi_kit_provider_types::conversation::token_usage::ProviderUsage;
 use rmcp::model::Tool;
 use serde_json::Value;
 
+use super::auth;
+
 /// Dev default: the fake OpenAI server (`make fake-provider`, D-022).
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8790/v1";
 
 pub struct OpenAiProvider {
     pub base_url: String,
+    api_key: Option<String>,
 }
 
 impl OpenAiProvider {
-    pub fn new(base_url: impl Into<String>) -> Self {
-        Self { base_url: base_url.into() }
+    pub fn new(base_url: impl Into<String>, api_key: Option<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            api_key: auth::normalize_api_key(api_key.as_deref()),
+        }
     }
 }
 
@@ -40,7 +47,11 @@ fn execution(error: impl std::fmt::Display) -> ProviderError {
 /// POST the request body to `{base_url}/chat/completions`, return the body
 /// text. This module is wasm32-only (glue/mod.rs); host tests drive
 /// `FakeProvider` instead.
-async fn http_post(base_url: &str, body: &str) -> Result<String, ProviderError> {
+async fn http_post(
+    base_url: &str,
+    api_key: Option<&str>,
+    body: &str,
+) -> Result<String, ProviderError> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
@@ -49,6 +60,12 @@ async fn http_post(base_url: &str, body: &str) -> Result<String, ProviderError> 
     headers
         .set("Content-Type", "application/json")
         .map_err(|e| execution(format!("header set: {e:?}")))?;
+    if let Some(authorization) = auth::bearer_header(api_key) {
+        // Keep errors generic: never echo the key or header value.
+        headers
+            .set(auth::AUTHORIZATION_HEADER, &authorization)
+            .map_err(|_| execution("failed to set Authorization header"))?;
+    }
 
     let opts = web_sys::RequestInit::new();
     // Non-deprecated setters (web-sys 0.3.107).
@@ -107,7 +124,7 @@ impl Provider for OpenAiProvider {
         .map_err(execution)?;
 
         let body = serde_json::to_string(&request).map_err(execution)?;
-        let text = http_post(&self.base_url, &body).await?;
+        let text = http_post(&self.base_url, self.api_key.as_deref(), &body).await?;
         let response: Value =
             serde_json::from_str(&text).map_err(|e| execution(format!("bad JSON response: {e}")))?;
 

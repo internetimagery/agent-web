@@ -7,7 +7,7 @@
 //!   onEvent,       // required — onEvent(jsonString), one event channel
 //!   systemPrompt,  // optional — replaces the default system prompt
 //!   tools,         // optional — D-015 tool definitions, as pure data
-//!   config,        // optional — opinionated bag (model, ...)
+//!   config,        // optional — opinionated bag (model, baseUrl, apiKey, ...)
 //!   pageUrl,       // optional — the host page URL (tool `hosts` filtering)
 //! });
 //! agent.send("do the thing");   // -> Promise, resolves when the turn ends
@@ -375,7 +375,7 @@ fn opt_tools(options: &JsValue) -> Result<Vec<ToolDef>, JsValue> {
 /// - `onEvent` (required): `Function` called with one JSON string per event.
 /// - `systemPrompt` (optional): replaces the default system prompt.
 /// - `tools` (optional): D-015 tool definitions, as pure data.
-/// - `config` (optional): opinionated bag (`model`, ...).
+/// - `config` (optional): opinionated bag (`model`, `baseUrl`, `apiKey`, ...).
 /// - `pageUrl` (optional): the host page URL, for tool `hosts` filtering.
 #[wasm_bindgen]
 pub fn start(options: JsValue) -> Result<Agent, JsValue> {
@@ -408,7 +408,9 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
         .unwrap_or(DEFAULT_BASE_URL)
         .to_owned();
     #[cfg(target_arch = "wasm32")]
-    let provider: Arc<dyn Provider> = Arc::new(OpenAiProvider::new(base_url));
+    let api_key = glue::auth::api_key_from_config(config.as_ref());
+    #[cfg(target_arch = "wasm32")]
+    let provider: Arc<dyn Provider> = Arc::new(OpenAiProvider::new(base_url, api_key));
     #[cfg(not(target_arch = "wasm32"))]
     let provider: Arc<dyn Provider> = Arc::new(FakeProvider::new());
 
@@ -479,9 +481,23 @@ mod tests {
         approvals: Arc<Approvals>,
         listener: Listener,
     ) -> Arc<Inner> {
+        harness_with_provider(
+            Arc::new(FakeProvider::new()),
+            tools,
+            approvals,
+            listener,
+        )
+    }
+
+    fn harness_with_provider(
+        provider: Arc<dyn Provider>,
+        tools: Vec<ToolDef>,
+        approvals: Arc<Approvals>,
+        listener: Listener,
+    ) -> Arc<Inner> {
         Arc::new(Inner {
             store: Arc::new(Store::new(listener)),
-            provider: Arc::new(FakeProvider::new()),
+            provider,
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_owned(),
             tools,
             page_hostname: None,
@@ -492,6 +508,31 @@ mod tests {
             busy: Mutex::new(false),
             cancel: Mutex::new(None),
         })
+    }
+
+    struct FailingProvider;
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    impl Provider for FailingProvider {
+        fn get_name(&self) -> &str {
+            "failing"
+        }
+
+        async fn stream(
+            &self,
+            _model_config: &ModelConfig,
+            _system: &str,
+            _messages: &[oi_kit_provider_types::conversation::message::Message],
+            _tools: &[rmcp::model::Tool],
+        ) -> std::result::Result<
+            oi_kit_provider_types::base::MessageStream,
+            oi_kit_provider_types::errors::ProviderError,
+        > {
+            Err(oi_kit_provider_types::errors::ProviderError::ExecutionError(
+                "HTTP 500: provider boom".into(),
+            ))
+        }
     }
 
     fn types(events: &[serde_json::Value]) -> Vec<String> {
@@ -515,6 +556,60 @@ mod tests {
             .unwrap_or("");
         assert!(answer.contains("I read"), "fake should quote what it read: {answer}");
         assert!(answer.contains("hello there"));
+    }
+
+    #[test]
+    fn provider_failure_surfaces_in_message_event_and_finishes_cleanly() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let collector = events.clone();
+        let listener: Listener = Arc::new(move |event: serde_json::Value| {
+            collector.lock().unwrap().push(event);
+        });
+        let inner = harness_with_provider(
+            Arc::new(FailingProvider),
+            Vec::new(),
+            Arc::new(Approvals::new()),
+            listener,
+        );
+        futures::executor::block_on(run_turn(&inner, "hello")).unwrap();
+
+        let events = events.lock().unwrap().clone();
+        let seen = types(&events);
+        assert_eq!(seen.last().map(String::as_str), Some("turn_done"), "events: {seen:?}");
+        let surfaced = events
+            .iter()
+            .find(|e| e["type"] == "message")
+            .unwrap_or_else(|| panic!("provider error vanished: {seen:?}"));
+        assert_eq!(surfaced["role"], "assistant");
+        let text = surfaced["text"].as_str().unwrap_or("");
+        assert!(text.contains("provider boom"), "{surfaced}");
+        // The error message stays in history, so the failed turn is not lost.
+        let history = inner.store.conversation_json().to_string();
+        assert!(history.contains("provider boom"), "{history}");
+    }
+
+    #[test]
+    fn api_key_config_is_optional_and_stays_out_of_model_config() {
+        let config = Some(json!({
+            "model": "gpt-test",
+            "baseUrl": "http://127.0.0.1:8790/v1",
+            "apiKey": "  sk-secret  ",
+        }));
+        assert_eq!(
+            glue::auth::api_key_from_config(config.as_ref()).as_deref(),
+            Some("sk-secret")
+        );
+        let serialized = serde_json::to_string(&model_config(&config)).unwrap();
+        assert!(!serialized.contains("sk-secret"), "{serialized}");
+
+        let blank = Some(json!({"model": "gpt-test", "apiKey": "   "}));
+        let key = glue::auth::api_key_from_config(blank.as_ref());
+        assert_eq!(key, None);
+        assert_eq!(glue::auth::bearer_header(key.as_deref()), None);
+        assert_eq!(
+            glue::auth::bearer_header(Some("sk-secret")).as_deref(),
+            Some("Bearer sk-secret")
+        );
     }
 
     #[test]

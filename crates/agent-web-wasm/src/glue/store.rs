@@ -18,6 +18,23 @@ use oi_kit_provider_types::conversation::token_usage::ProviderUsage;
 use oi_kit_provider_types::conversation::Conversation;
 use serde_json::{json, Value};
 
+/// Display text for a stored message. Besides regular Text blocks, oi-kit
+/// records provider failures as `MessageContentBlock::Error`; surface those
+/// too so a failed model call is visible instead of ending the turn silently.
+fn message_text(message: &Message) -> String {
+    message
+        .content
+        .iter()
+        .filter_map(|block| {
+            block
+                .as_text()
+                .map(str::to_owned)
+                .or_else(|| block.as_error().map(|error| error.message.clone()))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Lets a non-Send value (a JS `Function`) live inside `Arc` structures.
 /// Safety: wasm32 is single-threaded, so no data race is possible; on host
 /// targets this crate is only ever driven from one thread (tests/checks).
@@ -132,12 +149,7 @@ impl EffectHandler<Session, Effect> for Runtime {
         for effect in effects.iter() {
             match effect {
                 Effect::Append(message) => {
-                    let text: String = message
-                        .content
-                        .iter()
-                        .filter_map(|block| block.as_text())
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    let text = message_text(message);
                     if !text.is_empty() {
                         let role = serde_json::to_value(&message.role)
                             .ok()
@@ -158,5 +170,27 @@ impl EffectHandler<Session, Effect> for Runtime {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oi_kit_provider_types::conversation::message::{MessageContentBlock, MessageErrorKind};
+
+    #[test]
+    fn message_text_surfaces_error_blocks() {
+        let message = Message::assistant().with_error(MessageErrorKind::Other, "HTTP 500: boom");
+        assert_eq!(message_text(&message), "HTTP 500: boom");
+    }
+
+    #[test]
+    fn message_text_keeps_text_and_error_blocks_joined() {
+        let mut message = Message::assistant().with_text("partial");
+        message.content.push(MessageContentBlock::error(
+            MessageErrorKind::Authentication,
+            "bad key",
+        ));
+        assert_eq!(message_text(&message), "partial\nbad key");
     }
 }
