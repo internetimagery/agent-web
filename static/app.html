@@ -445,7 +445,7 @@ function updateKeyState() {
   setApiKey.placeholder = same ? "saved key — leave blank to keep" : "enter a key for this endpoint";
   setKeyState.textContent = same
     ? "Saved key present for this base URL. Leave blank to keep it, or check Remove saved key to delete it."
-    : "Saved key present for a different base URL. It will not be reused unless you switch back or enter a new key.";
+    : "Saved key belongs to a different base URL. Saving now will remove it — restore the old base URL to keep it, or enter a new key.";
 }
 
 function openSettings() {

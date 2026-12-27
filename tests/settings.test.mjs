@@ -484,4 +484,15 @@ test("prototype pollution keys and extra fields are ignored", () => {
   assert.equal(settings.save(draft).ok, true);
   assert.equal({}.polluted, undefined);
   assert.equal(JSON.parse(storage.get(SETTINGS_KEY)).polluted, undefined);
+
+  // An inherited removeKey flag is ignored just like inherited value fields.
+  assert.equal(settings.save({ providerId: "fake", baseUrl: "http://127.0.0.1:8790/v1", model: "fake-model", apiKey: "sk-keep" }).ok, true);
+  const inheritedRemove = Object.assign(Object.create({ removeKey: true }), {
+    providerId: "fake",
+    baseUrl: "http://127.0.0.1:8790/v1",
+    model: "fake-model",
+    apiKey: "",
+  });
+  assert.equal(settings.save(inheritedRemove).ok, true);
+  assert.equal(settings.get().apiKey, "sk-keep");
 });

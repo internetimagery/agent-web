@@ -306,7 +306,7 @@ export class Settings {
     const checked = validateSettings(draft);
     if (!checked.ok) return { ok: false, errors: checked.errors };
     const existing = this.#read();
-    const removeKey = !!draft && draft.removeKey === true;
+    const removeKey = hasOwn(draft, "removeKey") && draft.removeKey === true;
     const inputKey =
       draft && hasOwn(draft, "apiKey") && typeof draft.apiKey === "string"
         ? draft.apiKey.trim()
