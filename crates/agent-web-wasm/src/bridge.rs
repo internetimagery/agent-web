@@ -171,8 +171,6 @@ impl Bridge {
     pub async fn call_tool(&self, name: &str, args: &JsonObject) -> Result<String, String> {
         use wasm_bindgen::JsCast;
         let id = format!("tc-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.pending.lock().unwrap().insert(id.clone(), tx);
         let message = json!({
             "source": "agent-web",
             "kind": "tool:call",
@@ -180,6 +178,11 @@ impl Bridge {
             "name": name,
             "args": Value::Object(args.clone()),
         });
+        // postMessage delivers structured-clone data: the bookmarklet
+        // reads `.source`, `.kind`, etc. off `event.data`, so send a real
+        // JS object, never a JSON string.
+        let payload = serde_wasm_bindgen::to_value(&message)
+            .map_err(|e| format!("tool:call serialization failed: {e}"))?;
         let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
         // targetOrigin "*": the payload is tool args the page already owns,
         // and the page bridge checks OUR origin before answering. Tightening
@@ -215,9 +218,12 @@ impl Bridge {
             PeerTarget::Standalone => None,
         }
         .ok_or_else(|| "no host page (standalone)".to_string())?;
-        target
-            .post_message(&wasm_bindgen::JsValue::from_str(&message.to_string()), "*")
-            .map_err(|e| format!("postMessage failed: {e:?}"))?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.pending.lock().unwrap().insert(id.clone(), tx);
+        if let Err(e) = target.post_message(&payload, "*") {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(format!("postMessage failed: {e:?}"));
+        }
         rx.await.map_err(|_| "bridge lost the call".to_string())?
     }
 
@@ -237,10 +243,15 @@ pub fn install_listener(bridge: Arc<Bridge>) {
 
     let Some(window) = web_sys::window() else { return };
     let closure = Closure::wrap(Box::new(move |event: web_sys::MessageEvent| {
-        let Ok(data) = serde_wasm_bindgen::from_value::<Value>(event.data()) else {
+        // Host replies are JS objects; ignore strings/other payloads safely.
+        let raw = event.data();
+        if !raw.is_object() {
+            return;
+        }
+        let Ok(data) = serde_wasm_bindgen::from_value::<Value>(raw) else {
             return;
         };
-        if data["source"] != "agent-web-page" || data["kind"] != "tool:result" {
+        if !data.is_object() || data["source"] != "agent-web-page" || data["kind"] != "tool:result" {
             return;
         }
         let Some(id) = data["id"].as_str() else { return };
