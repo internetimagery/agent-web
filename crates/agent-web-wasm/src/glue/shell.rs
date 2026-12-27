@@ -986,6 +986,33 @@ mod tests {
     }
 
     #[test]
+    fn here_doc_feeds_cat() {
+        let s = session();
+        let out = s.run("cat <<EOF\nhello\nworld\nEOF").unwrap();
+        assert_eq!(out.exit_code, 0, "{out:?}");
+        assert_eq!(out.stdout, "hello\nworld\n", "{out:?}");
+    }
+
+    #[test]
+    fn here_string_feeds_cat() {
+        let s = session();
+        let out = s.run("cat <<< hi").unwrap();
+        assert_eq!(out.exit_code, 0, "{out:?}");
+        assert_eq!(out.stdout, "hi\n", "{out:?}");
+    }
+
+    #[test]
+    fn command_substitution_runs() {
+        let s = session();
+        let out = s.run("echo $(echo hi)").unwrap();
+        assert_eq!(out.exit_code, 0, "{out:?}");
+        assert_eq!(out.stdout, "hi\n", "{out:?}");
+        let assigned = s.run("msg=$(echo hi); echo $msg").unwrap();
+        assert_eq!(assigned.exit_code, 0, "{assigned:?}");
+        assert_eq!(assigned.stdout, "hi\n", "{assigned:?}");
+    }
+
+    #[test]
     fn source_runs_a_script_from_the_vfs() {
         let s = session();
         s.run("write greet.sh echo hello from script").unwrap();

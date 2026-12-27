@@ -739,7 +739,9 @@ request-construction path (chrono timestamps included) runs clean.
   do not enable tokio time). No need to disable the on-page confirm gate.
 - **Pipes / command substitution** on wasm are unverified (brush
   `tokio::spawn` inside `block_on`); the node repro only exercises
-  builtins.
+  builtins. **Resolved 2026-12-27 — see the D-029 amendment:** pipes,
+  here-docs, here-strings, and command substitution are verified working
+  on the current wasm artifact.
 - brush-on-wasm is builds-only upstream — expect more surprises; the
   node repro is the fastest way to find them.
 
@@ -805,11 +807,23 @@ the new host test `redirect_from_missing_file_errors`.
 
 **Out of scope**: here-docs use `sys::pipes::pipe()`, not `open_file` —
 pipes/here-docs on wasm remain unverified (carried risk from D-028).
+*(Superseded 2026-12-27 by the amendment below: verified working.)*
 
 **Verification**: 5 new host tests (output redirection → VFS, append +
 overwrite, `<` feeds stdin, cwd fidelity, missing-file error) — 30/30
 cargo, 21/21 node. `SHELL_TOOL_DESCRIPTION` and `DEFAULT_SYSTEM_PROMPT`
 updated (both previously told the agent redirection does not exist).
+
+**Amended 2026-12-27 — pipes, here-docs, here-strings, and command
+substitution verified on wasm.** A node wasm verification on the current
+artifact confirmed all of these run with no traps: multi-stage pipes,
+piped redirects, quoted/tab-stripped/nested here-docs, `$(...)`, backticks,
+command substitution in here-docs, and exit status. This clears the carried
+D-028/D-029 risks above and supersedes the "Out of scope" note. Host
+regression tests in `glue/shell.rs` lock in the here-doc, here-string, and
+command-substitution paths. Process substitution (`<(...)`, `>(...)`) is
+unsupported or racy with our synchronous builtins and fails gracefully;
+supporting it is deferred.
 
 ---
 
