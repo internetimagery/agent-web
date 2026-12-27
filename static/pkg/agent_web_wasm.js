@@ -245,7 +245,7 @@ export function install_panic_hook() {
  * - `onEvent` (required): `Function` called with one JSON string per event.
  * - `systemPrompt` (optional): replaces the default system prompt.
  * - `tools` (optional): D-015 tool definitions, as pure data.
- * - `config` (optional): opinionated bag (`model`, ...).
+ * - `config` (optional): opinionated bag (`model`, `baseUrl`, `apiKey`, ...).
  * - `pageUrl` (optional): the host page URL, for tool `hosts` filtering.
  * @param {any} options
  * @returns {Agent}
@@ -694,7 +694,7 @@ function __wbg_get_imports() {
             console.warn(arg0);
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 2456, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 2457, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_7260969506e07bfa___convert__closures_____invoke___wasm_bindgen_7260969506e07bfa___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_7260969506e07bfa___JsError___true_);
             return ret;
         },
