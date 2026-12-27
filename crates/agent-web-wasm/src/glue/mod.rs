@@ -11,6 +11,8 @@
 pub mod fake;
 #[cfg(any(target_arch = "wasm32", test))]
 pub mod auth;
+#[cfg(any(target_arch = "wasm32", test))]
+pub mod fetch_error;
 #[cfg(target_arch = "wasm32")]
 pub mod openai_provider;
 #[cfg(not(target_arch = "wasm32"))]

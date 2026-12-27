@@ -126,6 +126,30 @@ impl Approvals {
     }
 }
 
+/// Which peer answers the bridge: framed iframe → parent; popup
+/// (CSP-blocked iframe fallback) → opener; standalone → none.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum PeerTarget {
+    Parent,
+    Opener,
+    Standalone,
+}
+
+/// Pure peer decision mirroring `peer()` in agent-web.js. `parent_is_self`
+/// is the Object.is(window.parent, window) identity result (true for a
+/// top-level window); `has_opener` is whether window.opener is non-null.
+#[cfg(any(target_arch = "wasm32", test))]
+fn select_peer(parent_is_self: bool, has_opener: bool) -> PeerTarget {
+    if !parent_is_self {
+        PeerTarget::Parent
+    } else if has_opener {
+        PeerTarget::Opener
+    } else {
+        PeerTarget::Standalone
+    }
+}
+
 /// In-flight page tool calls: id -> the waiter for the page's answer.
 pub struct Bridge {
     // Only the wasm32 dispatch path reads these; the host-target stub
@@ -163,26 +187,32 @@ impl Bridge {
         //
         // Peer selection mirrors agent-web.js: framed → parent; popup
         // (CSP-blocked iframe fallback) → opener; standalone → none.
-        // `parent()` returns Some(self) for a top-level window, so compare
-        // object identity (Object.is) to tell "framed" from "top-level".
+        // `parent()` returns self for a top-level window, so compare
+        // object identity (Object.is) to tell "framed" from "top-level":
+        // same object means top-level, different means framed.
         let parent = window
             .parent()
             .map_err(|e| format!("no parent window: {e:?}"))?;
-        let framed = parent
+        let parent_is_self = parent
             .as_ref()
             .map(|w| js_sys::Object::is(w.as_ref(), window.as_ref()))
-            .unwrap_or(false);
-        // web-sys 0.3.107: opener() is a raw JsValue (null when there is
-        // no opener), not Option<Window> — cast after the null check.
-        let target = if framed {
-            parent
-        } else {
+            .unwrap_or(true);
+        let opener = if parent_is_self {
+            // web-sys 0.3.107: opener() is a raw JsValue (null when there is
+            // no opener), not Option<Window> — cast after the null check.
             let opener = window.opener().map_err(|e| format!("no opener window: {e:?}"))?;
             if opener.is_object() {
                 Some(opener.unchecked_into::<web_sys::Window>())
             } else {
                 None
             }
+        } else {
+            None
+        };
+        let target = match select_peer(parent_is_self, opener.is_some()) {
+            PeerTarget::Parent => parent,
+            PeerTarget::Opener => opener,
+            PeerTarget::Standalone => None,
         }
         .ok_or_else(|| "no host page (standalone)".to_string())?;
         target
@@ -231,6 +261,23 @@ pub fn install_listener(bridge: Arc<Bridge>) {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install_listener(_bridge: Arc<Bridge>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_selection_matches_js_bridge() {
+        // Framed iframe (parent differs from self): parent wins even if
+        // an opener were present, matching agent-web.js `peer()`.
+        assert_eq!(select_peer(false, false), PeerTarget::Parent);
+        assert_eq!(select_peer(false, true), PeerTarget::Parent);
+        // Popup fallback (parent is self, opener exists): opener.
+        assert_eq!(select_peer(true, true), PeerTarget::Opener);
+        // Standalone (parent is self, no opener): no host page.
+        assert_eq!(select_peer(true, false), PeerTarget::Standalone);
+    }
+}
 
 /// The host's tools behind oi-kit's `ToolProvider`: schemas composed from
 /// the D-015 parameter map, execution routed to the page over the bridge,

@@ -44,6 +44,21 @@ fn execution(error: impl std::fmt::Display) -> ProviderError {
     ProviderError::ExecutionError(error.to_string())
 }
 
+/// Extract a concise message from a rejected fetch JsValue: the JS Error's
+/// `name`/`message` when available (via Reflect, without stack), or a
+/// plain string fallback. Never includes headers or key material.
+fn fetch_rejection_message(error: &wasm_bindgen::JsValue) -> String {
+    let field = |key: &str| {
+        js_sys::Reflect::get(error, &wasm_bindgen::JsValue::from_str(key))
+            .ok()
+            .and_then(|value| value.as_string())
+    };
+    let name = field("name");
+    let message = field("message");
+    let fallback = error.as_string();
+    super::fetch_error::format_fetch_error(name.as_deref(), message.as_deref(), fallback.as_deref())
+}
+
 /// POST the request body to `{base_url}/chat/completions`, return the body
 /// text. This module is wasm32-only (glue/mod.rs); host tests drive
 /// `FakeProvider` instead.
@@ -79,7 +94,7 @@ async fn http_post(
     let window = web_sys::window().ok_or_else(|| execution("no window"))?;
     let resp_value = JsFuture::from(window.fetch_with_request(&request))
         .await
-        .map_err(|e| execution(format!("fetch failed: {e:?}")))?;
+        .map_err(|e| execution(fetch_rejection_message(&e)))?;
     let resp: web_sys::Response = resp_value
         .dyn_into()
         .map_err(|_| execution("fetch did not return a Response"))?;
