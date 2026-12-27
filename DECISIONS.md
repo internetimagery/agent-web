@@ -940,3 +940,68 @@ incl. 9931, URL/required-field validation, versioned round-trip, corrupt/
 old storage, write failures, key keep/replace/remove, key-free
 summaries/status, wasm config shaping, prototype pollution) — 44/44
 `node --test`; syntax checks for JS and the extracted app.html module.
+
+## D-032 — `web_fetch` bridge tool + `/skills` playbook layer (accepted — landed 2026-12-28)
+
+Two capabilities built on existing seams, so the tool boundary stays
+small and audited: no new approval surface, no runtime tool registration.
+
+### `web_fetch` (bookmarklet `DEFAULT_TOOLS`, host-side)
+
+- **Where it runs**: a third default page tool in `static/bookmarklet.js`,
+  executed by the page bridge like `page_info`/`run_js` — NOT a shell
+  builtin (brush builtins are synchronous inside the wasm shell; fetching
+  is async and network-bound). The agent composes the rest via
+  shell/VFS (e.g. `write notes.md < file` after a fetch).
+- **Approval**: `requiresPermission: true` reuses the D-030 matrix
+  verbatim — verified-origin + tool-name + source fingerprint, re-prompt
+  on source change, allow-once never persists, revocation via the badge
+  popover. The trust dialog shows the destination URL and the tool source
+  (the args + source rendering already exists).
+- **Honest CORS**: the fetch runs on the host page with
+  `credentials: "include"`, so it inherits the host page's CORS policy and
+  cookies. A bookmarklet cannot escape the browser sandbox: readable
+  responses only where the destination allows CORS from the host origin.
+  Failures return `{error, hint}` JSON naming CORS, never a stack dump.
+- **Contract**: http/https only (scheme allow-list before the network);
+  returns a JSON *string* (the bridge stringifies results, so the source
+  must return a string, not an object): `{url, status, content_type,
+  truncated, text}` where `url` is the final URL after redirects; binary
+  content types return metadata only (body never read); text-like = empty
+  content-type, `text/*`, or json/xml/javascript/yaml/csv/svg
+  (case-insensitive); default cap 100 000 chars, hard cap 200 000,
+  overridable per call via `max_chars`; non-2xx statuses are data, not
+  tool errors; 60 s bridge timeout (default 30 s is tight for fetches).
+
+### `/skills` (VFS markdown playbooks, progressive disclosure)
+
+- **What they are**: markdown files under `/skills` in the shell VFS —
+  text, not executed code, so zero new approval surface. The model reads
+  a playbook with `cat skills/<file>` and writes its own with `write`.
+- **Progressive disclosure**: only an index (names + one-line
+  descriptions) goes into the system prompt; bodies are loaded on demand.
+  `crates/agent-web-wasm/src/glue/skills.rs`: `parse_frontmatter`
+  (`---` block, `name`/`description` keys only, case-insensitive, one
+  quote layer stripped, malformed => absent), `index_section` (sorted,
+  stem fallback for missing names, 200-char description truncation, caps
+  of 24 entries / 4000 chars, an empty-state section explaining how to
+  create skills), `seed_if_fresh` (writes `/skills/web-fetch.md` once,
+  only when `/skills` does not exist as a directory — user deletions and
+  edits are respected; idempotent).
+- **Wiring**: `run_turn_inner` appends `index_section` to the (possibly
+  host-replaced, D-013) system prompt every turn, rebuilt from the VFS so
+  edits land on the next turn; the wasm `load_vfs` fresh path seeds
+  before returning. `DEFAULT_SYSTEM_PROMPT` text is unchanged.
+
+**Verification**: 10 new node tests (`tests/web_fetch.test.mjs`: boots
+the generated bookmarklet in a stubbed `node:vm` sandbox, completes the
+handshake to extract the tool set, then runs the `web_fetch` source
+against a mocked fetch — scheme allow-list, credentials mode, truncation
+caps incl. garbage `max_chars`, binary skip, CORS-hint shape, redirect
+URL, non-2xx) — 54/54 `node --test`. 9 new Rust tests in `skills.rs`
+(frontmatter parsing, index sorting/truncation/caps, seeding +
+idempotence) — 55/55 `cargo test` (Docker). 2 new browser scenarios
+(`web_fetch` approval-gated credentialed cross-origin fetch against a
+suite fixture route that echoes Origin for credentialed CORS; skills
+index asserted on the recorded provider request's system message) —
+15/15 scenarios, 3 consecutive runs.

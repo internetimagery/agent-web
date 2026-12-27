@@ -15,6 +15,11 @@
 //   - base-URL change drops the saved key;
 //   - provider fetch errors surface as concise assistant messages
 //     (no wasm/JsValue dumps, no double period — e021482);
+//   - web_fetch: approval-gated, really fetches a cross-origin fixture
+//     (credentialed CORS), JSON result reaches the model, allow-once
+//     persists nothing;
+//   - skills: the seeded /skills playbook is indexed into the per-turn
+//     system prompt (asserted on the recorded provider request);
 //   - approvals: deny (no persistence), allow-once (end-to-end tool
 //     result, no persistence), always-allow (fingerprint persisted,
 //     auto-allow log, no second dialog), source-change re-prompts,
@@ -344,6 +349,49 @@ scenario("turn: page_info end-to-end + Bearer on POST only", async (ctx) => {
   }
   assert((await client.exec("return window.__confirmSeen || 0;")) === 0,
     "page_info needs no permission dialog");
+});
+
+scenario("web_fetch: approval-gated cross-origin fetch returns JSON", async (ctx) => {
+  const { client, fake } = ctx;
+  // Currently in the app frame (page_info scenario left us there).
+  await resetConfirmCounter(client);
+  fake.resetRecords();
+  const fixtureUrl = `${fake.origin}/fixture/hello`;
+  await sendChat(client, `call web_fetch url=${fixtureUrl}`);
+  const dlg = await waitForConfirm(client);
+  assert(dlg.includes("web_fetch"), "dialog names the tool");
+  assert(dlg.includes(ctx.hostOrigin), "dialog shows the verified origin");
+  assert(dlg.includes(fixtureUrl), "dialog shows the destination URL");
+  assert(dlg.includes("fetch"), "dialog shows the tool source");
+  await clickButton(client, "Allow once");
+  await waitConfirmGone(client);
+  // The tool really fetched: the fixture server saw the GET…
+  await waitFor(async () =>
+    fake.records.some((r) => r.method === "GET" && r.path === "/fixture/hello"),
+    { timeout: 20000, msg: "fixture request" });
+  // …and the JSON result reached the model (the fake summarizes it; the
+  // summary carries the fixture text because the JSON stays under 240 chars).
+  await waitLog(client, "hello from the fixture");
+  const perms = await readJson(client, PERMISSIONS_KEY);
+  const entry = perms && perms !== "CORRUPT" ? perms.sites?.[ctx.hostOrigin]?.web_fetch : null;
+  assert(!entry, "allow-once must not persist a web_fetch grant");
+});
+
+scenario("skills: seeded playbook is indexed into the system prompt", async (ctx) => {
+  const { client, fake } = ctx;
+  // Fresh profile => the VFS was seeded with /skills/web-fetch.md at load;
+  // the per-turn system prompt must carry the skills index. Prove it via
+  // the recorded request: the system prompt goes out as messages[0].
+  fake.resetRecords();
+  await sendChat(client, "hello");
+  await waitFor(async () =>
+    fake.records.some((r) => r.method === "POST" && r.path.endsWith("/chat/completions")),
+    { timeout: 20000, msg: "chat POST recorded" });
+  const post = fake.records.find(
+    (r) => r.method === "POST" && r.path.endsWith("/chat/completions"));
+  const bodyText = JSON.stringify(post.body);
+  assert(bodyText.includes("## Skills"), "system prompt carries the skills index");
+  assert(bodyText.includes("web-fetch"), "skills index lists the seeded skill");
 });
 
 scenario("settings: changing the base URL drops the saved key", async (ctx) => {

@@ -172,7 +172,10 @@ working local system (server + built wasm). No tribal knowledge.
   zero npm dependencies (system chromium + chromedriver), own cross-origin
   servers and recording fake provider on ephemeral ports; covers the
   bookmarklet handshake, settings/key hygiene, Bearer-on-POST-only,
-  provider errors and the full approvals matrix (D-019 amendment).
+  provider errors, `web_fetch` (approval-gated credentialed cross-origin
+  fetch against a suite fixture route) and the skills index (asserted on
+  the recorded system message), plus the full approvals matrix
+  (D-019 amendment).
 
 ---
 
@@ -443,7 +446,10 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   allow-always scoped to verified origin + tool + source fingerprint,
   trust dialog, site-badge revocation popover; oi-kit `tool_approval`/
   `permission` evaluated and skipped (Rust API change outside slice).
-  Subagent still pending. *(Pillar 2+3)*
+  **D-032 done** (2026-12-28): `web_fetch` bridge tool (approval-gated,
+  credentialed, CORS-honest) + `/skills` playbook layer (VFS markdown
+  indexed into the per-turn system prompt). Subagent still pending.
+  *(Pillar 2+3)*
 - **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*
 
 ---

@@ -180,6 +180,23 @@ export async function startFakeProvider() {
       if (req.method === "GET" && (route === "/v1/models" || route === "/models")) {
         return json(res, 200, { object: "list", data: [{ id: "fake-model", object: "model" }] });
       }
+      // web_fetch fixture: a cross-origin text endpoint. With
+      // `credentials: "include"` the browser rejects `Access-Control-Allow-Origin: *`,
+      // so echo the request Origin and allow credentials (the real CORS rule).
+      if (req.method === "GET" && route === "/fixture/hello") {
+        const origin = req.headers.origin;
+        if (origin) {
+          res.setHeader("Access-Control-Allow-Origin", origin);
+          res.setHeader("Access-Control-Allow-Credentials", "true");
+          res.setHeader("Vary", "Origin");
+        } else {
+          cors(res);
+        }
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        return res.end("hello from the fixture");
+      }
       if (req.method === "POST" && (route === "/v1/chat/completions" || route === "/chat/completions")) {
         let out;
         try { out = decide(body); } catch (e) {

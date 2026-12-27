@@ -63,6 +63,61 @@ const DEFAULT_TOOLS = [
     },
     requiresPermission: true,
   },
+  {
+    name: "web_fetch",
+    description:
+      "Fetch a URL over the network using the host page (its cookies and CORS " +
+      "policy apply). Returns a JSON string: { url, status, content_type, " +
+      "truncated, text } — text is omitted for binary content types, and the " +
+      "url is the final one after redirects. Only http(s) URLs. Use this for " +
+      "APIs and pages the current page itself cannot read.",
+    source: `
+      const raw = String(args.url || "").trim();
+      let target;
+      try {
+        target = new URL(raw);
+      } catch (e) {
+        return JSON.stringify({ error: "not a valid URL: " + raw.slice(0, 200) });
+      }
+      if (target.protocol !== "http:" && target.protocol !== "https:") {
+        return JSON.stringify({ error: "only http and https URLs can be fetched" });
+      }
+      const cap = Math.min(Math.max(Math.floor(Number(args.max_chars)) || 100000, 1), 200000);
+      let res;
+      try {
+        res = await fetch(target.href, { credentials: "include" });
+      } catch (e) {
+        return JSON.stringify({
+          error: "fetch failed: " + String((e && e.message) || e),
+          hint: "the destination must allow cross-origin requests from this page (CORS)",
+        });
+      }
+      const ctype = res.headers.get("content-type") || "";
+      const lower = ctype.toLowerCase();
+      const textLike = lower === "" || lower.startsWith("text/") ||
+        lower.includes("json") || lower.includes("xml") ||
+        lower.includes("javascript") || lower.includes("yaml") ||
+        lower.includes("csv") || lower.includes("svg");
+      const out = { url: res.url || target.href, status: res.status, content_type: ctype };
+      if (!textLike) {
+        out.note = "binary content type; body not returned";
+        return JSON.stringify(out);
+      }
+      const body = await res.text();
+      out.truncated = body.length > cap;
+      out.text = out.truncated ? body.slice(0, cap) : body;
+      return JSON.stringify(out);
+    `,
+    parameters: {
+      url: { type: "string", description: "http(s) URL to fetch", required: true },
+      max_chars: {
+        type: "number",
+        description: "max characters of text to return (default 100000, cap 200000)",
+      },
+    },
+    requiresPermission: true,
+    timeout: 60,
+  },
 ];
 
   // Cross-click state (survives until page navigation).
