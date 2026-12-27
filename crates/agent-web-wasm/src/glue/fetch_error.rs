@@ -23,7 +23,7 @@ pub fn format_fetch_error(
         (None, None) => clean(fallback).unwrap_or_else(|| "unknown error".to_owned()),
     };
     format!(
-        "fetch failed: {detail}. Check the base URL and that the provider allows CORS from this page."
+        "fetch failed: {detail}. Check the base URL and that the provider allows CORS from this page"
     )
 }
 
@@ -46,7 +46,7 @@ mod tests {
     use super::*;
 
     const GUIDANCE: &str =
-        "Check the base URL and that the provider allows CORS from this page.";
+        "Check the base URL and that the provider allows CORS from this page";
 
     #[test]
     fn formats_js_error_name_and_message_concisely() {
