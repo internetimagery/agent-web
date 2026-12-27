@@ -810,3 +810,43 @@ pipes/here-docs on wasm remain unverified (carried risk from D-028).
 overwrite, `<` feeds stdin, cwd fidelity, missing-file error) — 30/30
 cargo, 21/21 node. `SHELL_TOOL_DESCRIPTION` and `DEFAULT_SYSTEM_PROMPT`
 updated (both previously told the agent redirection does not exist).
+
+---
+
+## D-030 — Page-tool approvals: verified origin + per-tool source fingerprint (accepted — landed 2026-12-27)
+
+Concretizes D-010/D-015's "allow always" in JS only (wasm API unchanged;
+oi-kit's `tool_approval`/`permission` was evaluated per D-026 and skipped
+for this slice because it lives in Rust/API). The page's site identity is
+the browser-verified `event.origin` from the handshake reply (only from
+the expected peer and only exact http/https origins), never a page-reported
+URL. Standalone/opaque/non-http(s) origins are never persisted.
+
+- **Grant scope** = exact verified origin + tool name + deterministic
+  fingerprint of the tool's source (`fingerprintSource`: sync dual-lane
+  hash + length). The fingerprint is change detection, not a security
+  boundary; any source edit changes it and re-prompts.
+- **Storage**: versioned `agent-web:permissions` key in iframe-origin
+  localStorage; corrupt/old-version/malformed data is sanitized to empty.
+  Namespace/state helpers live in pure injected-storage `permissions.js`
+  (node-testable). Allow-once never writes; only explicit always-allow
+  does.
+- **Confirm flow**: the broker retains the verified site + handshake tool
+  metadata. On a `confirm` event it auto-replies `true` only when the pure
+  decision matches (verified origin + retained tool name/source +
+  fingerprint); otherwise it attaches site/tool metadata for the trust
+  dialog (tool name, target origin, escaped `<pre>` source and args,
+  Allow once / Always allow on `<origin>` / Deny). Always-allow covers any
+  confirm-gated tool, not only `run_js`; it is omitted when no verified
+  origin/source exists. Auto-allowed calls leave a subtle log line.
+- **Revocation**: clicking the site badge opens an accessible popover
+  listing current-site grants with remove buttons. Settings page remains
+  deferred (D-023).
+- **Reliance**: synchronous auto-reply assumes wasm registers its approval
+  waiter *before* emitting `confirm` (present in `bridge.rs`; the rebuilt
+  wasm static/pkg artifact must include it).
+
+**Verification**: 12 new node tests (origin/scheme/port/subdomain
+isolation, per-tool scope, source-change re-prompt, revoke, corrupt/old
+storage, standalone never stored, allow-once not persisted, pure decision
+helpers) — 33/33 `node --test`.

@@ -9,6 +9,10 @@
 //     broker.active;                 // current Conversation | null
 //     broker.shell(command);         // Promise<string> — D-027: run a
 //                                    // command in the agent's shell (VFS)
+//     broker.siteOrigin;             // D-030: verified http(s) site or null
+//     broker.allowAlways(toolName);  // grant | null for current site
+//     broker.revokePermission(toolName);
+//     broker.listPermissions();      // current-site grants
 //
 //   Conversation (D-025: send/stop/reply live HERE, not on the broker):
 //     conv.send(text);  // Promise — refuses when running or locked elsewhere
@@ -29,11 +33,14 @@
 //
 // Before starting, this module performs the D-015 handshake with the host
 // page: if we are the bookmarklet's iframe, the page answers `hello` with
-// its URL and its tool set. Standalone (opened directly, no bridge), the
-// handshake times out and the agent runs with no page tools.
+// its URL and its tool set. D-030: the handshake is verified by expected
+// source + browser event.origin (exact http/https only); that origin is
+// the site identity for permissions. Standalone (opened directly, no
+// bridge), the handshake times out and the agent runs with no page tools.
 
 import init, { start as wasmStart } from "./pkg/agent_web_wasm.js";
 import { Store, autoTitle, LIMITS } from "./store.js";
+import { Permissions, decideConfirm, isHttpOrigin } from "./permissions.js";
 
 const HELLO_TIMEOUT_MS = 1500;
 
@@ -49,34 +56,43 @@ function peer() {
   return null;
 }
 
-// Ask the host page for { url, tools }. Resolves null when there is no
-// bridge to answer (standalone use).
+// Ask the host page for { url, origin, tools }. Resolves null when there
+// is no bridge to answer (standalone use). D-030: the site identity is the
+// browser-verified event.origin from the expected peer, http/https only;
+// the page-reported URL is display/context metadata and never grants a
+// permission scope.
 function handshake() {
   return new Promise((resolve) => {
-    let done = false;
-    const finish = (info) => {
-      if (!done) {
-        done = true;
-        resolve(info);
-      }
-    };
     const target = peer();
     if (!target) {
-      finish(null);
+      resolve(null);
       return;
     }
-    const timer = setTimeout(() => finish(null), HELLO_TIMEOUT_MS);
-    window.addEventListener("message", function onAck(event) {
-      const msg = event.data;
-      if (!msg || msg.source !== "agent-web-page" || msg.kind !== "hello-ack") return;
+    let done = false;
+    let timer = null;
+    const finish = (info) => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
       window.removeEventListener("message", onAck);
-      finish({ url: msg.url, tools: msg.tools || [] });
-    });
+      resolve(info);
+    };
+    function onAck(event) {
+      if (event.source !== target) return;
+      if (!isHttpOrigin(event.origin)) return;
+      const msg = event.data;
+      if (!msg || msg.source !== "agent-web-page" || msg.kind !== "hello-ack") return;
+      finish({
+        url: typeof msg.url === "string" ? msg.url : event.origin,
+        origin: event.origin,
+        tools: Array.isArray(msg.tools) ? msg.tools : [],
+      });
+    }
+    timer = setTimeout(() => finish(null), HELLO_TIMEOUT_MS);
+    window.addEventListener("message", onAck);
     try {
       target.postMessage({ source: "agent-web", kind: "hello" }, "*");
     } catch {
-      clearTimeout(timer);
       finish(null);
     }
   });
@@ -97,15 +113,6 @@ const connected = (() => {
   });
   return p;
 })();
-
-function originOf(url) {
-  if (!url) return "standalone";
-  try {
-    return new URL(url).origin;
-  } catch {
-    return "standalone";
-  }
-}
 
 /// One conversation: the turn-scoped surface (D-025). The broker owns the
 /// wasm runtime; the Conversation owns the lock/heartbeat lifecycle of a
@@ -203,11 +210,20 @@ class Broker {
   constructor(onEvent) {
     this.onEvent = onEvent;
     this.store = new Store();
+    this.permissions = new Permissions();
     this.wasm = null;
     this.active = null;
     this.running = false;
     this.pageUrl = null;
+    // D-030: verified site origin from the handshake (http/https) or null.
+    // `origin` is the message/log label: verified origin or "standalone".
+    this.siteOrigin = null;
     this.origin = "standalone";
+    this.tools = [];
+    this.toolsByName = new Map();
+    // Adopt handshake metadata as soon as it lands, independent of wasm
+    // init, so the badge/popover helpers see the retained site + tools.
+    connected.then((page) => this.adoptPage(page));
     // Cross-tab sync: any lockfile change re-renders the UI (busy dots).
     this.store.onStorage(() => this.notify());
     // Unload guard (D-025): a running turn dies with the tab — there is
@@ -222,6 +238,21 @@ class Broker {
     window.addEventListener("pagehide", () => this.store.releaseAllMine());
   }
 
+  /// Retain the verified handshake site + tool metadata (D-030). Tool
+  /// definitions stay keyed by name so confirms can show their source and
+  /// always-allow can fingerprint it.
+  adoptPage(page) {
+    this.pageUrl = page ? page.url : null;
+    this.siteOrigin = page && isHttpOrigin(page.origin) ? page.origin : null;
+    this.origin = this.siteOrigin || "standalone";
+    const tools = page && Array.isArray(page.tools) ? page.tools : [];
+    this.tools = tools.filter(
+      (t) => t && typeof t === "object" && typeof t.name === "string" && t.name,
+    );
+    this.toolsByName = new Map();
+    for (const tool of this.tools) this.toolsByName.set(tool.name, tool);
+  }
+
   /// Tell the UI the store changed (conversation list, busy state).
   notify() {
     window.dispatchEvent(new CustomEvent("agent-web:store"));
@@ -231,14 +262,35 @@ class Broker {
     if (this.running) throw new Error("a turn is already running in this tab");
   }
 
+  // -- site permissions (D-030) ---------------------------------------------
+
+  /// Always-allow `toolName` on the current verified site, using the
+  /// retained handshake source. Null when standalone/unverified/unknown.
+  allowAlways(toolName) {
+    const tool = this.toolsByName.get(toolName);
+    if (!this.siteOrigin || !tool) return null;
+    if (typeof tool.source !== "string" || tool.source.length === 0) return null;
+    return this.permissions.allowAlways(this.siteOrigin, tool.name, tool.source);
+  }
+
+  /// Revoke `toolName` on the current verified site.
+  revokePermission(toolName) {
+    if (!this.siteOrigin) return false;
+    return this.permissions.revoke(this.siteOrigin, toolName);
+  }
+
+  /// Current verified site's stored always-allow grants.
+  listPermissions() {
+    return this.siteOrigin ? this.permissions.list(this.siteOrigin) : [];
+  }
+
   /// Lazy wasm init: nothing is fetched until the first conversation use.
   async ensureWasm() {
     if (this.wasm) return;
     if (!ready) ready = init();
     await ready;
     const page = await connected;
-    this.pageUrl = page ? page.url : null;
-    this.origin = originOf(this.pageUrl);
+    this.adoptPage(page);
     this.wasm = wasmStart({
       onEvent: (json) => this.handleEvent(json),
       pageUrl: page ? page.url : undefined,
@@ -246,8 +298,9 @@ class Broker {
     });
   }
 
-  /// Stamp events with the conversation id (D-025 amends D-003) and grow
-  /// the persisted display log as the turn forms.
+  /// Stamp events with the conversation id (D-025 amends D-003), grow the
+  /// persisted display log, and auto-answer `confirm` when D-030's saved
+  /// rule matches (otherwise expose tool/site metadata for the dialog).
   handleEvent(json) {
     let ev = null;
     try {
@@ -255,10 +308,51 @@ class Broker {
     } catch {
       ev = null;
     }
-    if (ev && this.active) {
-      ev.conversation = this.active.id;
-      const id = this.active.id;
-      const origin = this.origin;
+    if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
+      this.onEvent(json);
+      return;
+    }
+    const active = this.active;
+    const id = active ? active.id : null;
+    if (id) ev.conversation = id;
+    const origin = this.origin;
+
+    if (ev.type === "confirm") {
+      const tool = this.toolsByName.get(ev.name) || null;
+      const decision = decideConfirm({
+        origin: this.siteOrigin,
+        tool,
+        state: this.permissions.snapshot(),
+      });
+      if (decision.autoAllow) {
+        this.wasm?.reply(ev.id, true);
+        ev.autoAllowed = true;
+        ev.site = this.siteOrigin;
+        if (id) {
+          this.store.append(id, {
+            role: "system",
+            text: `auto-allowed ${ev.name} on ${this.siteOrigin}`,
+            origin,
+            kind: "auto_allow",
+          });
+        }
+        this.onEvent(JSON.stringify(ev));
+        return;
+      }
+      // Not auto-allowed: give the UI the verified site + retained tool
+      // source for the trust dialog (nulls disable always-allow).
+      ev.site = this.siteOrigin;
+      ev.tool = tool
+        ? {
+            name: tool.name,
+            source: typeof tool.source === "string" ? tool.source : null,
+            description: typeof tool.description === "string" ? tool.description : "",
+            requiresPermission: !!tool.requiresPermission,
+          }
+        : null;
+    }
+
+    if (id) {
       switch (ev.type) {
         case "message":
           this.store.append(id, { role: ev.role, text: ev.text, origin, kind: "message" });
@@ -275,10 +369,8 @@ class Broker {
         default:
           break;
       }
-      this.onEvent(JSON.stringify(ev));
-    } else {
-      this.onEvent(json);
     }
+    this.onEvent(JSON.stringify(ev));
   }
 
   conversations() {

@@ -23,10 +23,13 @@
   /* Context badge: tells you at a glance whether this is the standalone
      test page or the agent running on a website via the bookmarklet. */
   #ctx {
-    font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 999px;
-    background: rgba(128,128,128,.2); opacity: .8; max-width: 40%;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font: 500 11px/1.45 system-ui, sans-serif; padding: 2px 8px; border-radius: 999px;
+    border: 0; color: inherit; background: rgba(128,128,128,.2); opacity: .8;
+    max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    cursor: pointer;
   }
+  #ctx:hover, #ctx[aria-expanded="true"] { opacity: 1; }
+  #ctx:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
   /* Turn status dot: grey = idle, pulsing amber = thinking. */
   #status { width: 8px; height: 8px; border-radius: 50%; background: rgba(128,128,128,.5); flex: 0 0 8px; }
   #status.busy { background: #f59e0b; animation: pulse 1s ease-in-out infinite; }
@@ -55,6 +58,27 @@
   .conv-del:hover { opacity: 1; background: rgba(128,128,128,.2); }
   .conv-empty { padding: 10px; opacity: .5; font-size: 12px; text-align: center; }
 
+  /* Site permissions popover (D-030): opened from the site badge. */
+  #permpanel {
+    position: fixed; z-index: 20; width: 300px; max-width: calc(100vw - 16px);
+    max-height: 50vh; overflow-y: auto; padding: 8px;
+    border: 1px solid rgba(128,128,128,.4); border-radius: 10px;
+    background: Canvas; color: CanvasText; box-shadow: 0 6px 24px rgba(0,0,0,.25);
+    font-size: 12px;
+  }
+  #permpanel[hidden] { display: none; }
+  #permpanel:focus { outline: none; }
+  .perm-head { font-weight: 600; margin-bottom: 6px; word-break: break-all; }
+  .perm-empty { opacity: .6; font-size: 12px; padding: 2px 0; }
+  .perm-item {
+    display: flex; align-items: center; gap: 8px; padding: 4px 4px;
+    border-radius: 6px;
+  }
+  .perm-item:hover { background: rgba(128,128,128,.12); }
+  .perm-name { flex: 1; font-family: ui-monospace, monospace; overflow: hidden;
+               text-overflow: ellipsis; white-space: nowrap; }
+  .perm-remove { padding: 3px 8px; font-size: 11px; }
+
   #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
   .empty { margin: auto; text-align: center; opacity: .5; font-size: 13px; }
   .msg { max-width: 85%; padding: 6px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
@@ -74,6 +98,27 @@
   .agent ul, .agent ol { margin: 4px 0; padding-left: 22px; }
   .agent a { color: inherit; }
   .event { align-self: center; font-size: 11px; opacity: .6; font-family: ui-monospace, monospace; }
+  /* Trust dialog for confirm-gated page tools (D-010/D-030). */
+  .confirm {
+    align-self: center; width: 96%; max-width: 96%;
+    display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+    border: 1px solid rgba(245,158,11,.55); border-radius: 10px;
+    background: rgba(245,158,11,.10); font-size: 13px;
+  }
+  .confirm-title { font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .confirm-line { overflow-wrap: anywhere; }
+  .confirm code { font-family: ui-monospace, monospace; font-size: .92em; }
+  .confirm-desc { opacity: .75; font-size: 12px; }
+  .confirm-label { font-size: 11px; font-weight: 600; opacity: .7; margin-top: 2px; }
+  .confirm pre {
+    margin: 0; padding: 6px 8px; border-radius: 6px;
+    background: rgba(128,128,128,.18); font-family: ui-monospace, monospace;
+    font-size: 11px; white-space: pre-wrap; word-break: break-word;
+    max-height: 160px; overflow: auto;
+  }
+  .confirm-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .confirm-actions button { padding: 6px 10px; font-size: 12px; }
+  .confirm-note { font-size: 11px; opacity: .65; }
   /* Origin divider (D-025): where the conversation crossed a page boundary. */
   .origin { align-self: center; font-size: 11px; opacity: .5; font-style: italic;
             display: flex; align-items: center; gap: 8px; width: 100%; }
@@ -113,13 +158,14 @@
   <button id="convs" class="secondary icon" title="conversations">☰</button>
   <button id="newconv" class="secondary icon" title="new conversation">+</button>
   <span>agent-web</span>
-  <span id="ctx"></span>
+  <button id="ctx" type="button" aria-haspopup="dialog" aria-controls="permpanel" aria-expanded="false"></button>
   <span class="spacer"></span>
   <span id="status" title="idle"></span>
   <button id="stop" class="secondary" title="cancel the running turn">stop</button>
   <button id="term-toggle" class="secondary icon" title="toggle the agent's shell terminal">&gt;_</button>
 </header>
 <div id="convpanel" hidden></div>
+<div id="permpanel" role="dialog" aria-label="Site permissions" hidden tabindex="-1"></div>
 <div id="log"><div class="empty" id="empty">Ask something about this page —<br>e.g. “summarise what is on this page”.</div></div>
 <div id="term" hidden>
   <div id="termout"><div class="term-hint">the agent's shell — same world the agent sees. Try: ls · pwd · write notes.txt hello · cat notes.txt</div></div>
@@ -142,27 +188,119 @@ const input = document.getElementById("input");
 const ctx = document.getElementById("ctx");
 const status = document.getElementById("status");
 const convPanel = document.getElementById("convpanel");
+const permPanel = document.getElementById("permpanel");
 let broker = null;
 
 // --- context badge -----------------------------------------------------
 // Standalone (opened directly): say so immediately. Framed by the
 // bookmarklet: show "connecting" until agent-web.js reports the handshake
-// result (which happens on first start()).
+// result (which happens on first start()). D-030: badge identity is the
+// verified handshake origin, not a page-reported URL.
+function setBadge(text, title) {
+  ctx.textContent = text;
+  ctx.title = title;
+  ctx.setAttribute("aria-label", title + " — click for site permissions");
+}
+function siteLabel(origin) {
+  try { return new URL(origin).host; } catch { return origin; }
+}
 if (window.parent === window && !window.opener) {
-  ctx.textContent = "standalone";
-  ctx.title = "opened directly — no host page, no page tools";
+  setBadge("standalone", "opened directly — no host page, no page tools");
 } else {
-  ctx.textContent = "connecting…";
-  ctx.title = "waiting for the host page to answer the handshake";
+  setBadge("connecting…", "waiting for the host page to answer the handshake");
 }
 window.addEventListener("agent-web:connected", (e) => {
   const page = e.detail;
-  if (page && page.url) {
-    try { ctx.textContent = new URL(page.url).hostname; } catch { ctx.textContent = page.url; }
-    ctx.title = "running on " + page.url;
+  if (page && page.origin) {
+    setBadge(
+      siteLabel(page.origin),
+      "verified site " + page.origin + (page.url ? " (" + page.url + ")" : ""),
+    );
   } else {
-    ctx.textContent = "no host page";
-    ctx.title = "handshake timed out — running without page tools";
+    setBadge("no host page", "handshake timed out — running without page tools");
+  }
+  // The broker's own handshake callback may run just after this event;
+  // adopt the same validated page synchronously so an open popover is
+  // rendered against the verified site.
+  if (broker && page && typeof broker.adoptPage === "function") broker.adoptPage(page);
+  if (!permPanel.hidden) renderPermissions();
+});
+
+// --- site permissions popover (D-030) ----------------------------------
+function renderPermissions() {
+  permPanel.innerHTML = "";
+  const origin = broker?.siteOrigin || null;
+  permPanel.setAttribute("aria-label", origin ? `Allowed tools on ${origin}` : "Site permissions");
+  const head = document.createElement("div");
+  head.className = "perm-head";
+  head.textContent = origin ? `Allowed on ${origin}` : "Site permissions";
+  permPanel.appendChild(head);
+  if (!origin) {
+    const empty = document.createElement("div");
+    empty.className = "perm-empty";
+    empty.textContent = "No verified site — tools are never remembered in standalone mode.";
+    permPanel.appendChild(empty);
+    return;
+  }
+  const tools = broker?.listPermissions?.() ?? [];
+  if (!tools.length) {
+    const empty = document.createElement("div");
+    empty.className = "perm-empty";
+    empty.textContent = "No tools are always allowed on this site.";
+    permPanel.appendChild(empty);
+    return;
+  }
+  for (const item of tools) {
+    const row = document.createElement("div");
+    row.className = "perm-item";
+    const name = document.createElement("span");
+    name.className = "perm-name";
+    name.textContent = item.name;
+    name.title = "source fingerprint " + item.fingerprint;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "secondary perm-remove";
+    remove.textContent = "remove";
+    remove.setAttribute("aria-label", `Remove always-allow for ${item.name}`);
+    remove.addEventListener("click", () => {
+      broker?.revokePermission(item.name);
+      renderPermissions();
+      permPanel.focus();
+    });
+    row.append(name, remove);
+    permPanel.appendChild(row);
+  }
+}
+function closePermissions() {
+  if (permPanel.hidden) return;
+  permPanel.hidden = true;
+  ctx.setAttribute("aria-expanded", "false");
+}
+function openPermissions() {
+  if (!permPanel.hidden) return;
+  const rect = ctx.getBoundingClientRect();
+  permPanel.hidden = false;
+  ctx.setAttribute("aria-expanded", "true");
+  renderPermissions();
+  const width = Math.min(300, Math.max(180, window.innerWidth - 16));
+  permPanel.style.width = width + "px";
+  permPanel.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)) + "px";
+  permPanel.style.top = rect.bottom + 6 + "px";
+  permPanel.focus();
+}
+ctx.addEventListener("click", () => {
+  if (permPanel.hidden) openPermissions();
+  else closePermissions();
+});
+document.addEventListener("click", (e) => {
+  if (!permPanel.hidden && !permPanel.contains(e.target) && e.target !== ctx) {
+    closePermissions();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !permPanel.hidden) {
+    closePermissions();
+    ctx.focus();
   }
 });
 
@@ -264,6 +402,9 @@ function renderEntry(entry) {
     case "error":
       add("event", "error: " + entry.text);
       break;
+    case "auto_allow":
+      add("event", entry.text);
+      break;
     default:
       if (entry.role === "user") add("user", entry.text);
       else add("agent", entry.text, true);
@@ -272,6 +413,7 @@ function renderEntry(entry) {
 }
 
 function renderConversation(conv) {
+  clearPendingConfirms();
   log.innerHTML = "";
   const messages = conv ? conv.messages() : [];
   if (!messages.length) {
@@ -380,6 +522,130 @@ document.getElementById("newconv").addEventListener("click", () => {
   refreshBusy();
 });
 
+// --- pending confirm dialogs (D-010/D-030) -------------------------------
+const pendingConfirms = new Map(); // confirm id -> { el }
+
+function clearPendingConfirms({ replyDeny = false } = {}) {
+  for (const [id, pending] of [...pendingConfirms]) {
+    pendingConfirms.delete(id);
+    pending.el.remove();
+    if (replyDeny) broker?.active?.reply(id, false);
+  }
+}
+
+function addConfirmDialog(ev) {
+  if (pendingConfirms.has(ev.id)) clearPendingConfirms();
+  document.getElementById("empty")?.remove();
+  const dialog = document.createElement("div");
+  dialog.className = "confirm";
+  dialog.setAttribute("role", "group");
+  dialog.setAttribute("aria-label", `Permission request for ${ev.name}`);
+
+  const title = document.createElement("div");
+  title.className = "confirm-title";
+  title.textContent = "Permission required";
+
+  const toolLine = document.createElement("div");
+  toolLine.className = "confirm-line";
+  const toolLabel = document.createElement("strong");
+  toolLabel.textContent = "Tool: ";
+  const toolName = document.createElement("code");
+  toolName.textContent = ev.name || "(unknown)";
+  toolLine.append(toolLabel, toolName);
+
+  const siteLine = document.createElement("div");
+  siteLine.className = "confirm-line";
+  const siteLabelEl = document.createElement("strong");
+  siteLabelEl.textContent = "Target site: ";
+  const siteValue = document.createElement("span");
+  siteValue.textContent = ev.site || "no verified site (standalone — not remembered)";
+  siteLine.append(siteLabelEl, siteValue);
+
+  dialog.append(title, toolLine, siteLine);
+
+  const description =
+    ev.tool && typeof ev.tool.description === "string" ? ev.tool.description.trim() : "";
+  if (description) {
+    const desc = document.createElement("div");
+    desc.className = "confirm-desc";
+    desc.textContent = description;
+    dialog.appendChild(desc);
+  }
+
+  const source =
+    ev.tool && typeof ev.tool.source === "string" && ev.tool.source.length > 0
+      ? ev.tool.source
+      : null;
+
+  const sourceLabel = document.createElement("div");
+  sourceLabel.className = "confirm-label";
+  sourceLabel.textContent = "Tool source";
+  const sourcePre = document.createElement("pre");
+  sourcePre.textContent = source ?? "source unavailable";
+  dialog.append(sourceLabel, sourcePre);
+
+  const argsLabel = document.createElement("div");
+  argsLabel.className = "confirm-label";
+  argsLabel.textContent = "Arguments";
+  const argsPre = document.createElement("pre");
+  argsPre.textContent = JSON.stringify(ev.args ?? {}, null, 2);
+  dialog.append(argsLabel, argsPre);
+
+  const actions = document.createElement("div");
+  actions.className = "confirm-actions";
+  const allowOnce = document.createElement("button");
+  allowOnce.type = "button";
+  allowOnce.textContent = "Allow once";
+  const deny = document.createElement("button");
+  deny.type = "button";
+  deny.className = "secondary";
+  deny.textContent = "Deny";
+
+  const canAlways = Boolean(
+    ev.site &&
+      source &&
+      broker &&
+      broker.siteOrigin === ev.site &&
+      typeof broker.allowAlways === "function",
+  );
+  let allowAlways = null;
+  if (canAlways) {
+    allowAlways = document.createElement("button");
+    allowAlways.type = "button";
+    allowAlways.className = "secondary";
+    allowAlways.textContent = `Always allow on ${ev.site}`;
+  }
+
+  let settled = false;
+  const answer = (ok, remember = false) => {
+    if (settled) return;
+    settled = true;
+    if (remember) broker?.allowAlways(ev.name);
+    broker?.active?.reply(ev.id, ok);
+    pendingConfirms.delete(ev.id);
+    dialog.remove();
+  };
+  allowOnce.addEventListener("click", () => answer(true));
+  if (allowAlways) allowAlways.addEventListener("click", () => answer(true, true));
+  deny.addEventListener("click", () => answer(false));
+
+  actions.append(allowOnce);
+  if (allowAlways) actions.append(allowAlways);
+  actions.append(deny);
+  dialog.appendChild(actions);
+  if (!allowAlways) {
+    const note = document.createElement("div");
+    note.className = "confirm-note";
+    note.textContent = "Always-allow requires a verified site and tool source.";
+    dialog.appendChild(note);
+  }
+
+  pendingConfirms.set(ev.id, { el: dialog });
+  log.appendChild(dialog);
+  log.scrollTop = log.scrollHeight;
+  allowOnce.focus();
+}
+
 // --- live events ---------------------------------------------------------
 function onEvent(json) {
   const ev = JSON.parse(json);
@@ -408,6 +674,7 @@ function onEvent(json) {
     case "turn_started": { const el = add("agent", "…"); el.dataset.open = "1"; break; }
     case "turn_done":
     case "turn_error": {
+      clearPendingConfirms();
       refreshBusy();
       const open = [...log.children].reverse().find(el => el.dataset.open);
       if (open && open.textContent === "…") open.remove(); // placeholder never filled
@@ -420,21 +687,13 @@ function onEvent(json) {
     case "tool_result": add("event", `tool ← ${ev.ok ? "ok" : "error"}: ${String(ev.result).slice(0, 200)}`); break;
     case "usage": add("event", `usage: ${ev.input_tokens ?? "?"} in / ${ev.output_tokens ?? "?"} out (${ev.model})`); break;
     case "confirm": {
-      // D-010: a tool that requires permission waits for reply().
-      const el = add("agent", ev.prompt || `Allow ${ev.name}?`);
-      const row = document.createElement("div");
-      row.style.cssText = "display:flex;gap:8px;margin-top:6px";
-      const allow = document.createElement("button");
-      allow.textContent = "allow";
-      const deny = document.createElement("button");
-      deny.className = "secondary";
-      deny.textContent = "deny";
-      const answer = (ok) => { broker?.active?.reply(ev.id, ok); row.remove(); };
-      allow.addEventListener("click", () => answer(true));
-      deny.addEventListener("click", () => answer(false));
-      row.append(allow, deny);
-      el.appendChild(row);
-      log.scrollTop = log.scrollHeight;
+      // D-010/D-030: the broker auto-answers only on a matching saved
+      // grant; otherwise show the trust dialog and wait for reply().
+      if (ev.autoAllowed) {
+        add("event", `auto-allowed ${ev.name} on ${ev.site}`);
+      } else {
+        addConfirmDialog(ev);
+      }
       break;
     }
     default: add("event", json);
@@ -463,6 +722,7 @@ async function boot() {
   }
   renderConversations();
   refreshBusy();
+  if (!permPanel.hidden) renderPermissions();
 }
 boot();
 
@@ -492,6 +752,7 @@ document.getElementById("chat").addEventListener("submit", async (e) => {
 
 document.getElementById("stop").addEventListener("click", () => {
   broker?.active?.stop();
+  clearPendingConfirms({ replyDeny: true });
   refreshBusy(); // turn_done may also arrive from the cancel; idempotent
 });
 

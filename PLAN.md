@@ -430,8 +430,11 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   VFS via vendored brush-core patch #5 (`open_file` hook + `VfsStream`);
   30/30 cargo + 21/21 node. Supersedes D-027's "no file redirection"
   bullet.
-- **P4** page tools polish (allow-always per site — evaluate oi-kit's
-  `tool_approval`/`permission` first), subagent. *(Pillar 2+3)*
+- **P4** page tools polish — **D-030 done** (2026-12-27): JS-only
+  allow-always scoped to verified origin + tool + source fingerprint,
+  trust dialog, site-badge revocation popover; oi-kit `tool_approval`/
+  `permission` evaluated and skipped (Rust API change outside slice).
+  Subagent still pending. *(Pillar 2+3)*
 - **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*
 
 ---
@@ -494,6 +497,12 @@ The user's journey is three moments; design each one.
   runs inside wasm, not on the page. Study the goose implementation in P1.
 
 ### 3.6 Trust & safety presentation (non-negotiables)
+- DONE (D-030): confirm-gated tools show a trust dialog with tool name,
+  verified target origin, escaped source + args; Allow once / Always
+  allow on `<origin>` / Deny. Always-allow is scoped to exact verified
+  origin + tool name + source fingerprint in iframe-origin localStorage;
+  standalone/opaque sites never persist. Badge popover revokes
+  current-site grants; settings page remains deferred (D-023).
 - Every `run_js`-class tool shows code + target site before execution.
 - "Allow always" is per-site, stored in iframe-origin localStorage.
 - Clear-conversation is one click in settings; data never leaves the
