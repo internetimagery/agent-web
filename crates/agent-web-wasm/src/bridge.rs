@@ -316,6 +316,9 @@ impl ToolProvider<Session> for PageTools {
         }));
 
         if def.requires_permission {
+            // Register the waiter before emitting `confirm` so a listener
+            // that replies synchronously to the event is not lost.
+            let decision = self.approvals.wait(request_id);
             (self.emit)(json!({
                 "type": "confirm",
                 "id": request_id,
@@ -323,7 +326,7 @@ impl ToolProvider<Session> for PageTools {
                 "args": Value::Object(args.clone()),
                 "prompt": format!("Allow `{}` to run on this page?", call.name),
             }));
-            let allowed = self.approvals.wait(request_id).await.unwrap_or(false);
+            let allowed = decision.await.unwrap_or(false);
             if !allowed {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                     "the user denied `{}`", call.name

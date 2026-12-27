@@ -722,11 +722,21 @@ request-construction path (chrono timestamps included) runs clean.
 
 ### Known remaining risks (not fixed here)
 
-- **oi-kit confirm flow**: `action_required_manager.rs` uses
-  `tokio::time::timeout`/`sleep` (lines ~227/309/522/666). With no time
-  driver, a confirm-gated tool call will panic at *turn* time on wasm.
-  The built-in `shell` tool has no confirm gate; host-page tools may.
-  Separate issue — decide whether to disable the confirm gate on wasm.
+- **oi-kit confirm flow (corrected 2026-12-27)**: the original note
+  here claimed `action_required_manager.rs` uses
+  `tokio::time::timeout`/`sleep` (lines ~227/309/522/666), so a
+  confirm-gated tool call would panic at *turn* time on wasm. That is
+  wrong for today's reachable paths: `ActionRequiredManager` is only
+  reached by MCP client elicitation (`mcp/client.rs` ~448-456, 300s
+  timeout), and agent-web never wires MCP. `ToolApprovalOperation` has no
+  timer and is not used yet. Host-page confirm gates (`requires_permission`
+  in `bridge.rs`) use agent-web's own `Approvals` oneshot answered by
+  `Approvals::reply` from the app UI — no tokio timer is involved. A node
+  smoke run with a confirm-gated tool completed without panic; host test
+  `confirm_gated_host_tool_uses_no_timer` guards this (driven without a
+  tokio time driver). This stays a latent hazard only if a timer-using
+  path such as MCP elicitation is ever wired onto wasm (keep `enable_io()`,
+  do not enable tokio time). No need to disable the on-page confirm gate.
 - **Pipes / command substitution** on wasm are unverified (brush
   `tokio::spawn` inside `block_on`); the node repro only exercises
   builtins.

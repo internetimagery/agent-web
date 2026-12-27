@@ -470,20 +470,28 @@ mod tests {
         let listener: Listener = Arc::new(move |event: serde_json::Value| {
             collector.lock().unwrap().push(event);
         });
-        let inner = Arc::new(Inner {
+        let inner = harness_with_listener(tools, Arc::new(Approvals::new()), listener);
+        (inner, events)
+    }
+
+    fn harness_with_listener(
+        tools: Vec<ToolDef>,
+        approvals: Arc<Approvals>,
+        listener: Listener,
+    ) -> Arc<Inner> {
+        Arc::new(Inner {
             store: Arc::new(Store::new(listener)),
             provider: Arc::new(FakeProvider::new()),
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_owned(),
             tools,
             page_hostname: None,
             bridge: Arc::new(Bridge::new()),
-            approvals: Arc::new(Approvals::new()),
+            approvals,
             model: model_config(&None),
             shell: Arc::new(ShellSession::new().expect("shell session builds")),
             busy: Mutex::new(false),
             cancel: Mutex::new(None),
-        });
-        (inner, events)
+        })
     }
 
     fn types(events: &[serde_json::Value]) -> Vec<String> {
@@ -642,5 +650,58 @@ mod tests {
         // Collecting tools across providers is where a duplicate would
         // bail; a completed turn proves the built-in stood down.
         futures::executor::block_on(run_turn(&inner, "anything")).unwrap();
+    }
+
+    /// D-028 correction: confirm-gated host tools go through agent-web's
+    /// `Approvals` oneshot, not oi-kit's MCP-only tokio timer. Driven with
+    /// no tokio runtime/time driver, so a future route through tokio time
+    /// would panic here.
+    #[test]
+    fn confirm_gated_host_tool_uses_no_timer() {
+        let mut parameters = std::collections::HashMap::new();
+        parameters.insert(
+            "x".into(),
+            ToolParam { kind: "string".into(), description: "x".into(), required: true },
+        );
+        let gated = ToolDef {
+            name: "gated".into(),
+            description: "needs approval".into(),
+            source: "return args.x;".into(),
+            parameters,
+            hosts: Vec::new(),
+            requires_permission: true,
+            timeout: None,
+        };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let approvals = Arc::new(Approvals::new());
+        let collector = events.clone();
+        let answerer = approvals.clone();
+        let listener: Listener = Arc::new(move |event: serde_json::Value| {
+            if event["type"] == "confirm" {
+                if let Some(id) = event["id"].as_str() {
+                    answerer.reply(id, true);
+                }
+            }
+            collector.lock().unwrap().push(event);
+        });
+        let inner = harness_with_listener(vec![gated], approvals, listener);
+        futures::executor::block_on(run_turn(&inner, "call [[gated {\"x\":\"ok\"}]]")).unwrap();
+
+        let events = events.lock().unwrap().clone();
+        let seen = types(&events);
+        let confirm = events
+            .iter()
+            .find(|e| e["type"] == "confirm")
+            .unwrap_or_else(|| panic!("no confirm event: {seen:?}"));
+        assert_eq!(confirm["name"], "gated");
+        let result = events
+            .iter()
+            .find(|e| e["type"] == "tool_result")
+            .unwrap_or_else(|| panic!("no tool_result event: {seen:?}"));
+        // Host builds have no page bridge: the call gets past the confirm
+        // gate and fails at dispatch, proving the approval path completed.
+        assert_eq!(result["ok"], false);
+        assert!(result["result"].as_str().unwrap_or("").contains("browser"), "{result}");
+        assert_eq!(seen.last().map(String::as_str), Some("turn_done"), "events: {seen:?}");
     }
 }

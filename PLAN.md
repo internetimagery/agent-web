@@ -418,9 +418,14 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   `do_not_inherit_env` on wasm, panic hook at `#[wasm_bindgen(start)]`,
   and `ShellSession::new() -> Result`. Verified by a node repro
   (initSync against static/pkg) covering start + 12 shell commands + a
-  full turn against the fake provider. Open risk: oi-kit's confirm flow
-  uses `tokio::time::timeout` — confirm-gated host tools will panic at
-  turn time on wasm (separate issue).
+  full turn against the fake provider. Open risk **corrected 2026-12-27**:
+  the earlier claim that oi-kit's confirm flow (`action_required_manager.rs`)
+  would panic confirm-gated host tools on wasm was wrong for reachable
+  paths — `ActionRequiredManager` is MCP-elicitation-only (`mcp/client.rs`,
+  300 s timeout) and agent-web does not wire MCP. Host-page
+  `requires_permission` gates use agent-web's own `Approvals` oneshot in
+  `bridge.rs` (no tokio timer); guarded by host test
+  `confirm_gated_host_tool_uses_no_timer`.
   **Redirection landed 2026-12-17 (D-029):** `>`/`>>`/`<` work over the
   VFS via vendored brush-core patch #5 (`open_file` hook + `VfsStream`);
   30/30 cargo + 21/21 node. Supersedes D-027's "no file redirection"
