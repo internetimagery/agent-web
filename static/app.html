@@ -79,6 +79,34 @@
                text-overflow: ellipsis; white-space: nowrap; }
   .perm-remove { padding: 3px 8px; font-size: 11px; }
 
+  /* Provider settings view (D-031): overlay inside the same panel so the
+     active conversation, log, and terminal state stay untouched. */
+  #settingsview {
+    position: absolute; top: 44px; left: 0; right: 0; bottom: 0; z-index: 15;
+    overflow-y: auto; padding: 12px; background: Canvas; color: CanvasText;
+  }
+  #settingsview[hidden] { display: none; }
+  #settingsform { display: block; padding: 0; border-top: 0; }
+  #settingsview h2 { margin: 0 0 6px; font-size: 14px; }
+  .set-note { font-size: 11px; opacity: .72; margin: 0 0 10px; }
+  .set-field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; }
+  .set-field label { font-size: 12px; font-weight: 600; }
+  .set-field input, .set-field select {
+    flex: none; width: 100%; padding: 7px 8px; border-radius: 7px;
+    border: 1px solid rgba(128,128,128,.4); background: transparent;
+    color: inherit; font: inherit;
+  }
+  .set-field select { background: Canvas; color: CanvasText; }
+  .set-field input:disabled { opacity: .55; }
+  .set-check { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 2px 0 10px; }
+  .set-check[hidden] { display: none; }
+  .set-check input { width: auto; }
+  .set-keystate { font-size: 11px; opacity: .8; min-height: 1.3em; }
+  .set-message { font-size: 12px; min-height: 1.3em; margin: 4px 0 10px; white-space: pre-wrap; }
+  .set-message.ok { color: #15803d; }
+  .set-message.error { color: #dc2626; }
+  .set-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
   #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
   .empty { margin: auto; text-align: center; opacity: .5; font-size: 13px; }
   .msg { max-width: 85%; padding: 6px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
@@ -163,9 +191,44 @@
   <span id="status" title="idle"></span>
   <button id="stop" class="secondary" title="cancel the running turn">stop</button>
   <button id="term-toggle" class="secondary icon" title="toggle the agent's shell terminal">&gt;_</button>
+  <button id="settings-toggle" class="secondary icon" title="settings" aria-label="Settings" aria-controls="settingsview" aria-expanded="false">⚙</button>
 </header>
 <div id="convpanel" hidden></div>
 <div id="permpanel" role="dialog" aria-label="Site permissions" hidden tabindex="-1"></div>
+<section id="settingsview" hidden aria-label="Provider settings">
+  <form id="settingsform" novalidate>
+    <h2>Provider settings</h2>
+    <p class="set-note">Stored in this panel’s origin only. Settings apply on the next panel start or reload; the active conversation is kept.</p>
+    <div class="set-field">
+      <label for="set-preset">Preset</label>
+      <select id="set-preset"></select>
+    </div>
+    <p id="set-preset-note" class="set-note"></p>
+    <div class="set-field">
+      <label for="set-baseurl">Base URL</label>
+      <input id="set-baseurl" type="url" placeholder="http://127.0.0.1:8790/v1" autocomplete="off" spellcheck="false" required>
+    </div>
+    <div class="set-field">
+      <label for="set-model">Model</label>
+      <input id="set-model" type="text" placeholder="fake-model" autocomplete="off" spellcheck="false" required>
+    </div>
+    <div class="set-field">
+      <label for="set-apikey">API key</label>
+      <input id="set-apikey" type="password" placeholder="optional API key" autocomplete="off" spellcheck="false" aria-describedby="set-keystate">
+      <div id="set-keystate" class="set-keystate" role="status" aria-live="polite"></div>
+    </div>
+    <label class="set-check" id="set-removekey-row" hidden>
+      <input id="set-removekey" type="checkbox">
+      <span>Remove saved key</span>
+    </label>
+    <div id="set-message" class="set-message" role="alert" aria-live="polite"></div>
+    <div class="set-actions">
+      <button type="submit">Save</button>
+      <button type="button" id="set-cancel" class="secondary">Cancel</button>
+      <button type="button" id="set-reload" class="secondary" hidden>Reload panel</button>
+    </div>
+  </form>
+</section>
 <div id="log"><div class="empty" id="empty">Ask something about this page —<br>e.g. “summarise what is on this page”.</div></div>
 <div id="term" hidden>
   <div id="termout"><div class="term-hint">the agent's shell — same world the agent sees. Try: ls · pwd · write notes.txt hello · cat notes.txt</div></div>
@@ -182,6 +245,7 @@
 <script type="module">
 import { start } from "./agent-web.js";
 import { groupByOrigin } from "./store.js";
+import { Settings, PRESETS, getPreset, buildWasmConfig, normalizeBaseUrl } from "./settings.js";
 
 const log = document.getElementById("log");
 const input = document.getElementById("input");
@@ -189,6 +253,7 @@ const ctx = document.getElementById("ctx");
 const status = document.getElementById("status");
 const convPanel = document.getElementById("convpanel");
 const permPanel = document.getElementById("permpanel");
+const settings = new Settings();
 let broker = null;
 
 // --- context badge -----------------------------------------------------
@@ -305,6 +370,182 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !permPanel.hidden) {
     closePermissions();
     ctx.focus();
+  }
+});
+
+// --- provider settings view (D-031 Settings-lite) ----------------------
+// Same panel, overlaid so the active conversation/log/terminal state is
+// untouched. Settings are read from and written to iframe-origin
+// localStorage; a saved key is never rendered back into the form.
+const settingsToggle = document.getElementById("settings-toggle");
+const settingsView = document.getElementById("settingsview");
+const settingsForm = document.getElementById("settingsform");
+const setPreset = document.getElementById("set-preset");
+const setPresetNote = document.getElementById("set-preset-note");
+const setBaseUrl = document.getElementById("set-baseurl");
+const setModel = document.getElementById("set-model");
+const setApiKey = document.getElementById("set-apikey");
+const setKeyState = document.getElementById("set-keystate");
+const setRemoveKeyRow = document.getElementById("set-removekey-row");
+const setRemoveKey = document.getElementById("set-removekey");
+const setMessage = document.getElementById("set-message");
+const setCancel = document.getElementById("set-cancel");
+const setReload = document.getElementById("set-reload");
+let settingsSnapshot = null;
+
+for (const preset of PRESETS) {
+  const opt = document.createElement("option");
+  opt.value = preset.id;
+  opt.textContent = preset.label;
+  setPreset.appendChild(opt);
+}
+
+function syncPresetUi({ fillFields }) {
+  const preset = getPreset(setPreset.value) || getPreset("fake");
+  if (fillFields) {
+    setBaseUrl.value = preset.baseUrl;
+    setModel.value = preset.model;
+  }
+  setPresetNote.textContent = preset.note;
+  setBaseUrl.placeholder = preset.baseUrl || "http(s)://host:port/v1";
+  setModel.placeholder = preset.model || "model name";
+}
+
+function canonicalEndpoint(value) {
+  const normalized = normalizeBaseUrl(value);
+  if (!normalized) return null;
+  try {
+    return new URL(normalized).href.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+function updateKeyState() {
+  const hasKey = !!(settingsSnapshot && settingsSnapshot.hasSavedKey);
+  setRemoveKeyRow.hidden = !hasKey;
+  if (!hasKey) {
+    setRemoveKey.checked = false;
+    setApiKey.disabled = false;
+    setApiKey.placeholder = "optional API key";
+    setKeyState.textContent = "No saved key for this panel origin.";
+    return;
+  }
+  if (setRemoveKey.checked) {
+    setApiKey.value = "";
+    setApiKey.disabled = true;
+    setApiKey.placeholder = "saved key will be removed";
+    setKeyState.textContent = "Saved key will be removed when you save.";
+    return;
+  }
+  setApiKey.disabled = false;
+  const savedEndpoint = canonicalEndpoint(settingsSnapshot.baseUrl);
+  const currentEndpoint = canonicalEndpoint(setBaseUrl.value);
+  const same = savedEndpoint !== null && savedEndpoint === currentEndpoint;
+  setApiKey.placeholder = same ? "saved key — leave blank to keep" : "enter a key for this endpoint";
+  setKeyState.textContent = same
+    ? "Saved key present for this base URL. Leave blank to keep it, or check Remove saved key to delete it."
+    : "Saved key present for a different base URL. It will not be reused unless you switch back or enter a new key.";
+}
+
+function openSettings() {
+  closePermissions();
+  convPanel.hidden = true;
+  settingsSnapshot = settings.summary();
+  setPreset.value = settingsSnapshot.providerId;
+  syncPresetUi({ fillFields: false });
+  setBaseUrl.value = settingsSnapshot.baseUrl;
+  setModel.value = settingsSnapshot.model;
+  // Never render the stored key back; blank input keeps it on save.
+  setApiKey.value = "";
+  setApiKey.disabled = false;
+  setRemoveKey.checked = false;
+  setMessage.textContent = "";
+  setMessage.className = "set-message";
+  setReload.hidden = true;
+  updateKeyState();
+  settingsView.hidden = false;
+  settingsToggle.setAttribute("aria-expanded", "true");
+  setPreset.focus();
+}
+
+function closeSettings() {
+  if (settingsView.hidden) return;
+  setApiKey.value = "";
+  setApiKey.disabled = false;
+  settingsView.hidden = true;
+  settingsToggle.setAttribute("aria-expanded", "false");
+  settingsToggle.focus();
+}
+
+settingsToggle.addEventListener("click", () => {
+  if (settingsView.hidden) openSettings();
+  else closeSettings();
+});
+
+setPreset.addEventListener("change", () => {
+  syncPresetUi({ fillFields: true });
+  setRemoveKey.checked = false;
+  setApiKey.value = "";
+  setApiKey.disabled = false;
+  setMessage.textContent = "";
+  setMessage.className = "set-message";
+  updateKeyState();
+});
+
+setBaseUrl.addEventListener("input", updateKeyState);
+
+setRemoveKey.addEventListener("change", () => {
+  updateKeyState();
+  setMessage.textContent = "";
+  setMessage.className = "set-message";
+});
+
+settingsForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const result = settings.save({
+    providerId: setPreset.value,
+    baseUrl: setBaseUrl.value,
+    model: setModel.value,
+    apiKey: setApiKey.value,
+    removeKey: setRemoveKey.checked,
+  });
+  if (!result.ok) {
+    const errors = result.errors || {};
+    setMessage.textContent = Object.values(errors)
+      .filter((msg) => typeof msg === "string" && msg.length > 0)
+      .join("\n");
+    setMessage.className = "set-message error";
+    const first = errors.providerId
+      ? setPreset
+      : errors.baseUrl
+        ? setBaseUrl
+        : errors.model
+          ? setModel
+          : errors.apiKey
+            ? setApiKey
+            : null;
+    first?.focus();
+    return;
+  }
+  // Never leave a typed key in the DOM after it has been persisted.
+  setApiKey.value = "";
+  setRemoveKey.checked = false;
+  settingsSnapshot = result.summary;
+  syncPresetUi({ fillFields: false });
+  updateKeyState();
+  setMessage.textContent =
+    "Settings saved. Reload the panel to apply them — your active conversation is kept.";
+  setMessage.className = "set-message ok";
+  setReload.hidden = false;
+});
+
+setCancel.addEventListener("click", closeSettings);
+setReload.addEventListener("click", () => window.location.reload());
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !settingsView.hidden) {
+    closeSettings();
   }
 });
 
@@ -719,7 +960,8 @@ window.addEventListener("agent-web:store", () => {
 
 // --- boot ----------------------------------------------------------------
 async function boot() {
-  broker = await start({ onEvent });
+  const wasmConfig = buildWasmConfig(settings.get());
+  broker = await start(wasmConfig ? { onEvent, config: wasmConfig } : { onEvent });
   // Reopen the most recent conversation so history is there immediately;
   // otherwise the first send auto-creates one.
   const metas = broker.conversations();

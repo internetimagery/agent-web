@@ -390,7 +390,8 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   oi-kit `Provider` trait → fetch to `/v1/chat/completions`
   (`glue/openai_provider.rs`, wasm-only; host keeps FakeProvider for
   tests). Hardcoded default = fake server (D-022); `config {model,
-  baseUrl}` override per D-013; settings UI deferred (D-023).
+  baseUrl}` override per D-013; provider settings UI landed later as
+  Settings-lite (D-031), applied on reload.
   Non-streaming for now — SSE deltas are P2b.
 - **P2** real provider + streaming deltas/usage. *(Pillar 2)* — before
   hand-rolling, evaluate `oi-kit-providers` (existing adapters:
@@ -404,7 +405,11 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   JSON, per-conversation tool toggles). *(Pillar 2+3)* — **D-025 done**
   (2026-12-16, f55ad2d): conversations, cross-tab locks, unload guard,
   `Agent::history()`/`loadHistory()` with fix_conversation repair;
-  settings UI (D-023) still deferred.
+  **Settings-lite done** (2026-12-27, D-031): gear view with provider
+  presets (fake/ollama/llama.cpp 9931/LM Studio/custom), iframe-only
+  `agent-web:settings` + persistent API key, applied on reload; remaining
+  D-023 items (user tools JSON, per-conversation toggles, about) still
+  deferred.
 - **P2c** brush shell + VFS + terminal + `shell` tool (D-027) —
   **done** (2026-12-16): brush-core bundled direct, Rust VFS in
   localStorage, 10 builtins, toggleable `>_` terminal pane sharing the
@@ -475,9 +480,11 @@ The user's journey is three moments; design each one.
 - DONE (D-024): markdown rendering of assistant messages — hand-rolled,
   escape-first, no deps; user messages stay plain text; deltas
   re-render the in-flight bubble. Panel default 480×680 (bookmarklet).
-- DEFERRED (D-023): gear → in-panel settings view (provider, model,
-  key, user tools, per-conversation tool toggles, clear conversation,
-  about) — provider stays hardcoded to the fake endpoint for now.
+- PARTIAL (D-031, Settings-lite): gear → in-panel provider settings view
+  (presets, base URL, model, key with saved-key/remove UX, apply-on-reload
+  notice). Remaining D-023 sections (user tools JSON, per-conversation
+  tool toggles, clear conversation, about) still deferred; default
+  provider remains the fake endpoint.
 - `?debug=1` raw event stream — dev aid, not built.
 
 ### 3.4 What the agent is told about the page (context policy)
@@ -502,7 +509,9 @@ The user's journey is three moments; design each one.
   allow on `<origin>` / Deny. Always-allow is scoped to exact verified
   origin + tool name + source fingerprint in iframe-origin localStorage;
   standalone/opaque sites never persist. Badge popover revokes
-  current-site grants; settings page remains deferred (D-023).
+  current-site grants; provider settings landed separately via D-031
+  (Settings-lite), with the key kept iframe-origin and injected only into
+  wasm start; the rest of D-023 remains deferred.
 - Every `run_js`-class tool shows code + target site before execution.
 - "Allow always" is per-site, stored in iframe-origin localStorage.
 - Clear-conversation is one click in settings; data never leaves the

@@ -2,7 +2,10 @@
 // The ONLY module the harness (and, indirectly, the bookmarklet) needs to
 // know about. Exposes:
 //
-//   AgentWeb.start({ onEvent }) -> Promise<broker>
+//   AgentWeb.start({ onEvent, config? }) -> Promise<broker>
+//     config is the optional D-013 bag { model, baseUrl, apiKey? } (D-031:
+//     loaded from iframe-owned settings; the key goes straight to wasm
+//     start(), never through the host page/bridge/events/history).
 //     broker.conversations();        // Meta[] — id, title, busy, updatedAt…
 //     broker.createConversation({title?});  // → Conversation (sync)
 //     broker.openConversation(id);   // Promise<Conversation>
@@ -41,6 +44,7 @@
 import init, { start as wasmStart } from "./pkg/agent_web_wasm.js";
 import { Store, autoTitle, LIMITS } from "./store.js";
 import { Permissions, decideConfirm, isHttpOrigin } from "./permissions.js";
+import { buildWasmConfig } from "./settings.js";
 
 const HELLO_TIMEOUT_MS = 1500;
 
@@ -207,10 +211,15 @@ export class Conversation {
 /// The broker: owns the wasm runtime, the store, and the active
 /// conversation. `agent` in D-025 terms.
 class Broker {
-  constructor(onEvent) {
+  // D-031: normalized wasm config (model/baseUrl/apiKey?) captured at
+  // startup; private so the key is never exposed on the broker surface.
+  #wasmConfig;
+
+  constructor(onEvent, config) {
     this.onEvent = onEvent;
     this.store = new Store();
     this.permissions = new Permissions();
+    this.#wasmConfig = buildWasmConfig(config);
     this.wasm = null;
     this.active = null;
     this.running = false;
@@ -291,11 +300,15 @@ class Broker {
     await ready;
     const page = await connected;
     this.adoptPage(page);
-    this.wasm = wasmStart({
+    const options = {
       onEvent: (json) => this.handleEvent(json),
       pageUrl: page ? page.url : undefined,
       tools: page && page.tools.length ? page.tools : undefined,
-    });
+    };
+    // D-031: pass provider config only when configured. No config argument
+    // keeps the runtime defaults untouched (fake provider, D-022).
+    if (this.#wasmConfig) options.config = this.#wasmConfig;
+    this.wasm = wasmStart(options);
   }
 
   /// Stamp events with the conversation id (D-025 amends D-003), grow the
@@ -414,10 +427,10 @@ class Broker {
   }
 }
 
-export async function start({ onEvent }) {
+export async function start({ onEvent, config } = {}) {
   if (!ready) ready = init();
   await ready;
-  broker = new Broker(onEvent);
+  broker = new Broker(onEvent, config);
   return broker;
 }
 

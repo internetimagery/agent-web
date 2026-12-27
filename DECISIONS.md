@@ -864,3 +864,57 @@ URL. Standalone/opaque/non-http(s) origins are never persisted.
 isolation, per-tool scope, source-change re-prompt, revoke, corrupt/old
 storage, standalone never stored, allow-once not persisted, pure decision
 helpers, write-failure state integrity) — 34/34 `node --test`.
+
+---
+
+## D-031 — Settings-lite: iframe-owned provider config, persistent key, apply on reload (accepted — landed 2026-12-27)
+
+User-approved slice of the deferred D-023 settings scope: a gear button in
+the `app.html` header opens an in-panel provider settings view (an overlay
+in the same panel; the active conversation, log and terminal state are
+untouched). No live reconfiguration: Save persists settings and shows a
+clear notice (plus an optional reload button); the config is read and
+passed to wasm on the next panel start/reload. User tools JSON,
+per-conversation tool toggles, danger zone and About from D-023 remain
+deferred.
+
+- **Storage**: versioned `agent-web:settings` document in iframe-origin
+  localStorage (`{version:1, providerId, baseUrl, model, apiKey?}`), via a
+  pure injected-storage module `static/settings.js` (node-testable, same
+  pattern as `permissions.js`/`store.js`). Corrupt, old-version or
+  malformed docs sanitize to defaults; unknown/extra keys are dropped and
+  prototype-pollution keys are ignored; storage exceptions never break
+  startup (reads fall back to defaults, failed writes leave the previous
+  document intact and report an error).
+- **Presets** (verified 2026-12-27): Fake stays the dev default
+  (`http://127.0.0.1:8790/v1`, model `fake-model`); Ollama
+  (`http://127.0.0.1:11434/v1`, model blank, no key required); llama.cpp
+  (`http://127.0.0.1:9931/v1`, model blank; Docker images may still use
+  8080); LM Studio (`http://127.0.0.1:1234/v1`, model blank; CORS must be
+  enabled in LM Studio and the port may be changed); Custom (blank
+  baseUrl/model). Validation requires non-empty http/https baseUrl (no
+  embedded credentials) and model before saving.
+- **Key UX/semantics**: the API key persists in the same iframe-origin
+  document, survives reloads, and is never rendered back into the form,
+  summary, status, logs, DOM attributes, history, conversation events, or
+  the host page/bridge/postMessage. A blank password input keeps the saved
+  key only when the base URL (endpoint) is unchanged; changing the base URL
+  never reuses the old key. An explicit “Remove saved key” option (or
+  `removeKey: true`) clears it. Summaries expose presence only
+  (`hasSavedKey: true/false`).
+- **Persistent-key exception to D-013**: D-013 forbade the API key in
+  startup options because the bookmarklet/host page historically passed
+  config. In this slice the key originates only in iframe-owned settings
+  and is passed directly by `agent-web.js` into wasm `start()` as
+  `config.apiKey` (alongside `model`/`baseUrl`); it never travels through
+  the host page, popup, bridge, tool calls, events, or history. Callers
+  passing no `config` keep the previous runtime defaults. Rust contract
+  being implemented in parallel: wasm `start()` accepts
+  `config: {model, baseUrl, apiKey?}`; optional apiKey, blank/absent = no
+  auth, Bearer header added server-side.
+
+**Verification**: 10 new node tests (`tests/settings.test.mjs`: presets
+incl. 9931, URL/required-field validation, versioned round-trip, corrupt/
+old storage, write failures, key keep/replace/remove, key-free
+summaries/status, wasm config shaping, prototype pollution) — 44/44
+`node --test`; syntax checks for JS and the extracted app.html module.
