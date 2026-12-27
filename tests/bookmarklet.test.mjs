@@ -140,6 +140,16 @@ test("generated payload has no comment tokens after stripping", () => {
   assert.ok(!withoutUrls.includes("//"), "no comment tokens may survive generation");
 });
 
+test("generated payload contains no '#' characters", () => {
+  // A `#` in a javascript: URL starts the fragment identifier: browsers
+  // split there and percent-encode fragment-illegal chars (space, ", >, =)
+  // when the bookmark is saved, corrupting the tail of the payload into
+  // unparseable garbage. Hex colors (#fff etc.) are the usual culprit —
+  // use rgb()/named colors instead.
+  const { body } = generate(SRC, "https://example.test");
+  assert.ok(!body.includes("#"), "no '#' may appear in the payload (fragment corruption)");
+});
+
 test("payload survives total whitespace loss", () => {
   // Worst case: a bookmark store strips every space and newline. The
   // payload must still parse (no ASI-dependent statements).

@@ -172,7 +172,7 @@ const DEFAULT_TOOLS = [
     toast.style.cssText =
       "position:fixed;bottom:12px;right:12px;z-index:2147483647;" +
       "max-width:320px;padding:12px 14px;border-radius:12px;" +
-      "background:#1f2937;color:#fff;font:13px/1.5 system-ui,sans-serif;" +
+      "background:rgb(31,41,55);color:white;font:13px/1.5 system-ui,sans-serif;" +
       "box-shadow:0 8px 32px rgba(0,0,0,.35);";
     const p = document.createElement("div");
     p.textContent = text || "This site blocks embedded panels (CSP).";
@@ -180,7 +180,7 @@ const DEFAULT_TOOLS = [
     btn.textContent = "Open agent in new window";
     btn.style.cssText =
       "margin-top:8px;padding:6px 12px;border:0;border-radius:8px;" +
-      "background:#2563eb;color:#fff;font-weight:600;cursor:pointer;";
+      "background:rgb(37,99,235);color:white;font-weight:600;cursor:pointer;";
     btn.addEventListener("click", openPopup);
     toast.append(p, btn);
     document.body.appendChild(toast);
@@ -204,7 +204,7 @@ const DEFAULT_TOOLS = [
   frame.src = HOST + "/app.html";
   frame.style.cssText =
     "position:fixed;bottom:12px;right:12px;width:960px;height:680px;" +
-    "z-index:2147483647;border:1px solid #888;border-radius:12px;" +
+    "z-index:2147483647;border:1px solid gray;border-radius:12px;" +
     "box-shadow:0 8px 32px rgba(0,0,0,.35);background:transparent;";
   document.body.appendChild(frame);
   frame.focus();

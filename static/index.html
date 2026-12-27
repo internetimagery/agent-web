@@ -124,6 +124,10 @@ fetch("./bookmarklet.js")
     const collapsed = patched.split("\n").join(" ");
     const body = compiles(collapsed) ? collapsed : patched;
     if (!compiles(body)) throw new Error("generated bookmarklet failed to compile");
+    // A '#' starts the URL fragment: browsers split there and percent-encode
+    // the tail when saving the bookmark, corrupting the payload (hex colors
+    // are the usual culprit). Hard-fail so it can never ship silently.
+    if (body.includes("#")) throw new Error("generated bookmarklet contains '#' — use rgb()/named colors");
     const code = "javascript:" + body;
     document.getElementById("bm").href = code;
     document.getElementById("bm-host").textContent = location.origin;
