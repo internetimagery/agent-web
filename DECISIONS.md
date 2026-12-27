@@ -849,4 +849,4 @@ URL. Standalone/opaque/non-http(s) origins are never persisted.
 **Verification**: 12 new node tests (origin/scheme/port/subdomain
 isolation, per-tool scope, source-change re-prompt, revoke, corrupt/old
 storage, standalone never stored, allow-once not persisted, pure decision
-helpers) — 33/33 `node --test`.
+helpers, write-failure state integrity) — 34/34 `node --test`.

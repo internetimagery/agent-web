@@ -262,7 +262,11 @@ function renderPermissions() {
     remove.className = "secondary perm-remove";
     remove.textContent = "remove";
     remove.setAttribute("aria-label", `Remove always-allow for ${item.name}`);
-    remove.addEventListener("click", () => {
+    remove.addEventListener("click", (e) => {
+      // Keep the popover open across the re-render: the clicked button is
+      // detached below, so the document click-outside handler would
+      // otherwise treat the event target as outside the panel and close it.
+      e.stopPropagation();
       broker?.revokePermission(item.name);
       renderPermissions();
       permPanel.focus();
@@ -413,7 +417,7 @@ function renderEntry(entry) {
 }
 
 function renderConversation(conv) {
-  clearPendingConfirms();
+  clearPendingConfirms({ replyDeny: true });
   log.innerHTML = "";
   const messages = conv ? conv.messages() : [];
   if (!messages.length) {
@@ -529,7 +533,7 @@ function clearPendingConfirms({ replyDeny = false } = {}) {
   for (const [id, pending] of [...pendingConfirms]) {
     pendingConfirms.delete(id);
     pending.el.remove();
-    if (replyDeny) broker?.active?.reply(id, false);
+    if (replyDeny) pending.reply(false);
   }
 }
 
@@ -616,12 +620,19 @@ function addConfirmDialog(ev) {
     allowAlways.textContent = `Always allow on ${ev.site}`;
   }
 
+  // Bind the reply to this conversation, not broker.active: the active
+  // conversation may change (or be deleted) while the dialog is pending.
+  const conversation = broker?.active ?? null;
+  const reply = (ok) => {
+    if (conversation) conversation.reply(ev.id, ok);
+    else broker?.active?.reply(ev.id, ok);
+  };
   let settled = false;
   const answer = (ok, remember = false) => {
     if (settled) return;
     settled = true;
     if (remember) broker?.allowAlways(ev.name);
-    broker?.active?.reply(ev.id, ok);
+    reply(ok);
     pendingConfirms.delete(ev.id);
     dialog.remove();
   };
@@ -640,7 +651,7 @@ function addConfirmDialog(ev) {
     dialog.appendChild(note);
   }
 
-  pendingConfirms.set(ev.id, { el: dialog });
+  pendingConfirms.set(ev.id, { el: dialog, reply });
   log.appendChild(dialog);
   log.scrollTop = log.scrollHeight;
   allowOnce.focus();

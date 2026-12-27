@@ -192,6 +192,34 @@ test("revoke removes only the requested (origin, tool) grant", () => {
   assert.equal(perms.revoke(null, "run_js"), false);
 });
 
+test("revocation/allow write failures are reported and leave stored state intact", () => {
+  const base = new Map([
+    [
+      PERMISSIONS_KEY,
+      JSON.stringify({
+        version: PERMISSIONS_VERSION,
+        sites: { [ORIGIN]: { run_js: { fingerprint: fingerprintSource(SOURCE_A), allowedAt: 7 } } },
+      }),
+    ],
+  ]);
+  const readOnly = {
+    getItem: (k) => (base.has(k) ? base.get(k) : null),
+    setItem() {
+      throw new Error("quota exceeded");
+    },
+    removeItem() {
+      throw new Error("storage denied");
+    },
+  };
+  const perms = new Permissions({ storage: readOnly, now: () => 1 });
+  assert.equal(perms.isAllowed(ORIGIN, "run_js", SOURCE_A), true);
+  assert.equal(perms.allowAlways(ORIGIN, "run_js", SOURCE_B), null);
+  assert.equal(perms.isAllowed(ORIGIN, "run_js", SOURCE_A), true);
+  assert.equal(perms.isAllowed(ORIGIN, "run_js", SOURCE_B), false);
+  assert.equal(perms.revoke(ORIGIN, "run_js"), false);
+  assert.equal(perms.isAllowed(ORIGIN, "run_js", SOURCE_A), true);
+});
+
 // --- persistence rules ----------------------------------------------------
 
 test("versioned storage document shape + injected clock", () => {
