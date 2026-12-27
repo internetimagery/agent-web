@@ -649,7 +649,12 @@ fn load_vfs() -> Vfs {
     // get_item returns Result<Option<String>, JsValue>.
     let json = local_storage().and_then(|s| s.get_item(VFS_KEY).ok()).flatten();
     let Some(json) = json else {
-        return Vfs::new();
+        // Fresh install (no blob yet): seed the /skills playbooks so the
+        // first turn already sees a skill index. Best effort; a corrupted
+        // blob below resets to an empty VFS without seeding.
+        let mut vfs = Vfs::new();
+        crate::glue::skills::seed_if_fresh(&mut vfs);
+        return vfs;
     };
     Vfs::from_json(&json).unwrap_or_else(|e| {
         web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(&format!("vfs reset: {e}")));
@@ -793,10 +798,10 @@ impl ShellSession {
         Ok(Self { shell: Mutex::new(shell), vfs, rt, busy: AtomicBool::new(false) })
     }
 
-    /// The session's filesystem (used by host tests; not called on wasm).
-    #[allow(dead_code)]
-    pub fn vfs(&self) -> Arc<Mutex<Vfs>> {
-        self.vfs.clone()
+    /// The session's filesystem, shared with the skills layer (which reads
+    /// it to build the per-turn system prompt) and host tests.
+    pub fn vfs(&self) -> &Arc<Mutex<Vfs>> {
+        &self.vfs
     }
 
     /// Run one command line. Refuses to nest: a command started while

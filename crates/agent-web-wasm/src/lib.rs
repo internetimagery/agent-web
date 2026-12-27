@@ -44,6 +44,7 @@ use glue::openai_provider::{OpenAiProvider, DEFAULT_BASE_URL};
 #[cfg(not(target_arch = "wasm32"))]
 use glue::provider::FakeProvider;
 use glue::shell::{ShellSession, ShellTools};
+use glue::skills;
 use glue::store::{Listener, Runtime, SendSync, Session, Store, Effect};
 
 use anyhow::Result;
@@ -175,8 +176,20 @@ async fn run_turn_inner(inner: &Arc<Inner>, text: &str) -> Result<()> {
     // `shell` tool (D-027) is always offered; a host page tool named
     // `shell` wins instead (oi-kit bails on duplicate tool names across
     // providers, so the host is never shadowed).
+    //
+    // The system prompt is composed per turn: the host/default prompt plus
+    // the /skills index, rebuilt from the VFS every turn so user edits and
+    // deletions take effect immediately. A poisoned lock must not take the
+    // turn down — the VFS state is still usable.
+    let skills_index = {
+        let vfs = inner.shell.vfs().lock().unwrap_or_else(|e| e.into_inner());
+        skills::index_section(&vfs)
+    };
     let mut steps: Vec<Step<Session, Effect>> = Vec::new();
-    steps.push(Step::Operation(Arc::new(SystemPromptOp(inner.system_prompt.clone()))));
+    steps.push(Step::Operation(Arc::new(SystemPromptOp(format!(
+        "{}{skills_index}",
+        inner.system_prompt
+    )))));
     let emit: Listener = {
         // The store's listener, for tool_call/tool_result/confirm events.
         let store = inner.store.clone();
