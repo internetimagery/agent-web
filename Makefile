@@ -8,7 +8,7 @@ DOCKER_IMAGE ?= agent-web-wasm-build
 CACHE_DIR := $(CURDIR)/.docker-cache
 CERT_DIR := $(CACHE_DIR)/certs
 
-.PHONY: setup build build-native image serve serve-https fake-provider dev test test-rust test-js bookmarklet clean
+.PHONY: setup build build-native image serve serve-https fake-provider dev test test-rust test-js test-browser bookmarklet clean
 
 setup:
 	@scripts/bootstrap.sh
@@ -69,6 +69,13 @@ test-rust:
 ## JS-layer tests (D-025 store: injected storage, pure policy — no browser).
 test-js:
 	node --test tests/*.test.mjs
+
+## Browser smoke suite (D-019): real Chromium via system chromedriver,
+## zero npm dependencies. Spawns its own headless browser + servers on
+## ephemeral ports; needs /usr/bin/chromedriver (or $CHROMEDRIVER) and a
+## matching chromium (or $CHROME_BIN).
+test-browser:
+	node tests/browser/smoke.mjs
 
 ## P5: minify static/bookmarklet.js into a javascript: URI.
 bookmarklet:

@@ -167,8 +167,12 @@ working local system (server + built wasm). No tribal knowledge.
 - `wasm-bindgen-test` for wasm-specific behavior (JS interop, timers).
 - Manual E2E surface: `static/app.html` (the panel) driven from
   `static/test-host.html` (deterministic fixture host) via the
-  bookmarklet, or directly from a real site. Automated host-side tests
-  are deferred (D-019; Playwright harness recoverable from git 955aa67).
+  bookmarklet, or directly from a real site.
+- Automated browser smoke: `make test-browser` — `tests/browser/smoke.mjs`,
+  zero npm dependencies (system chromium + chromedriver), own cross-origin
+  servers and recording fake provider on ephemeral ports; covers the
+  bookmarklet handshake, settings/key hygiene, Bearer-on-POST-only,
+  provider errors and the full approvals matrix (D-019 amendment).
 
 ---
 

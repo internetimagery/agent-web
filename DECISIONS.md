@@ -283,6 +283,23 @@ Operational note: never run make targets with sudo — the containers run as
 the invoking uid by design; under sudo they run as root and leave
 root-owned files in .docker-cache/.
 
+Amendment (2026-12-27): the browser suite is back — but not as Playwright.
+`tests/browser/` holds a zero-npm-dependency smoke suite: `wd.mjs` (minimal
+W3C WebDriver client over fetch, spawning its own chromedriver + headless
+chromium), `servers.mjs` (cross-origin app and host-fixture static servers
+plus a recording fake provider), `smoke.mjs` (13 scenarios). Run with
+`make test-browser`. The original blockers do not apply: the system
+chromedriver (159.0.8154.112) matches the installed chromium, and every
+run uses ephemeral ports and a fresh throwaway profile. Coverage:
+bookmarklet → iframe handshake and verified-site badge; settings presets
+and save/persist; API-key hygiene (never in DOM, URLs, bodies, host
+postMessages or host storage); Bearer-on-POST-only and only when a key is
+set; base-URL change dropping the key; concise provider fetch errors; the
+full approvals matrix (deny, allow-once, always-allow with fingerprint +
+auto-allow log, source-change re-prompt, popover revoke); storage
+isolation. The Playwright harness stays in git history at 955aa67 for
+reference only; Docker stays build-only.
+
 ## D-020 — Popup-window fallback for CSP-blocked iframes (accepted; amends D-015)
 
 Testing the bookmarklet on github.com showed the host page's CSP
@@ -518,7 +535,8 @@ whole store testable in plain **node** against a Map-backed shim: no
 browser, no wasm, no DOM. Wasm-side tests stay as they are (5 host
 tests over the StateMachine with an in-memory store); persistence never
 enters the wasm crate, so `cargo test` and `node --test` remain the two
-fast loops. (Browser-level tests stay deferred per D-019.)
+fast loops. (Browser-level smoke tests exist per the D-019 amendment:
+`make test-browser`.)
 
 ### Ordering
 
