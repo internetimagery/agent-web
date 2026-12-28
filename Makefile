@@ -77,10 +77,6 @@ test-js:
 test-browser:
 	node tests/browser/smoke.mjs
 
-## P5: minify static/bookmarklet.js into a javascript: URI.
-bookmarklet:
-	@echo "not implemented yet (P5)"; exit 1
-
 clean:
 	cargo clean
 	rm -rf $(PKG_DIR) target/ .docker-cache/

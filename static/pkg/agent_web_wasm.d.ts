@@ -41,9 +41,12 @@ export class Agent {
     /**
      * Run one command in the agent's shell (D-027): the interactive
      * terminal's entry point, and the same shell the `shell` tool drives.
-     * Returns stdout, then stderr, then `[exit N]` when non-zero.
+     * The returned promise resolves with stdout, then stderr, then
+     * `[exit N]` when non-zero — a promise because the shell is
+     * event-loop driven (D-035): a command may wait on the user (the
+     * `run_js` builtin's approval dialog) and must not block the thread.
      */
-    shell(command: string): string;
+    shell(command: string): Promise<any>;
     /**
      * Cancel the running turn, if any.
      */
@@ -113,7 +116,7 @@ export interface InitOutput {
     readonly agent_loadHistory: (a: number, b: number, c: number) => [number, number];
     readonly agent_reply: (a: number, b: number, c: number, d: number) => void;
     readonly agent_send: (a: number, b: number, c: number) => any;
-    readonly agent_shell: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly agent_shell: (a: number, b: number, c: number) => any;
     readonly rust_zstd_wasm_shim_calloc: (a: number, b: number) => number;
     readonly rust_zstd_wasm_shim_free: (a: number) => void;
     readonly rust_zstd_wasm_shim_malloc: (a: number) => number;

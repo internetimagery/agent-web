@@ -55,6 +55,12 @@ pub struct Vfs {
     tmp_files: BTreeMap<String, String>,
     #[serde(skip)]
     tmp_dirs: BTreeSet<String>,
+    /// Set by mutations to the *persistent* stores (files/dirs/cwd);
+    /// cleared by [`Vfs::clear_dirty`] after a successful save, so the
+    /// shell never rewrites an unchanged blob. `/tmp` mutations do not
+    /// set it — those stores are skipped by serialization anyway.
+    #[serde(skip)]
+    dirty: bool,
 }
 
 impl Vfs {
@@ -106,24 +112,30 @@ impl Vfs {
     /// Whether `path` resolves to a directory (persistent or `/tmp`).
     pub fn is_dir(&self, path: &str) -> bool {
         let resolved = Self::normalize(path, &self.cwd);
-        if Self::is_tmp(&resolved) {
-            return resolved == "/tmp" || self.tmp_dirs.contains(&resolved);
+        self.is_dir_resolved(&resolved)
+    }
+
+    /// Whether an already-resolved absolute path is a directory. `/tmp`
+    /// itself is implicit; other `/tmp` paths live in `tmp_dirs`, and
+    /// everything else in `dirs` (D-033). The single home for the
+    /// persistent-vs-ephemeral directory check that `is_dir`, `set_cwd`,
+    /// `list`, and `files_recursive` all need.
+    fn is_dir_resolved(&self, resolved: &str) -> bool {
+        if Self::is_tmp(resolved) {
+            resolved == "/tmp" || self.tmp_dirs.contains(resolved)
+        } else {
+            self.dirs.contains(resolved)
         }
-        self.dirs.contains(&resolved)
     }
 
     /// Change the working directory. The target must exist and be a dir.
     pub fn set_cwd(&mut self, path: &str) -> Result<(), String> {
         let resolved = Self::normalize(path, &self.cwd);
-        let exists = if Self::is_tmp(&resolved) {
-            resolved == "/tmp" || self.tmp_dirs.contains(&resolved)
-        } else {
-            self.dirs.contains(&resolved)
-        };
-        if !exists {
+        if !self.is_dir_resolved(&resolved) {
             return Err(format!("cd: {}: no such directory", path));
         }
         self.cwd = resolved;
+        self.dirty = true;
         Ok(())
     }
 
@@ -198,6 +210,7 @@ impl Vfs {
         }
         self.mkdir_parents(&resolved)?;
         self.files.insert(resolved, content.to_owned());
+        self.dirty = true;
         Ok(())
     }
 
@@ -243,6 +256,7 @@ impl Vfs {
             return Err(format!("rm: {}: no such file or directory", path));
         }
         if self.files.remove(&resolved).is_some() {
+            self.dirty = true;
             return Ok(());
         }
         if self.dirs.contains(&resolved) {
@@ -269,6 +283,7 @@ impl Vfs {
                 self.dirs.remove(&d);
             }
             self.dirs.remove(&resolved);
+            self.dirty = true;
             return Ok(());
         }
         Err(format!("rm: {}: no such file or directory", path))
@@ -319,6 +334,7 @@ impl Vfs {
             self.mkdir_parents(&resolved)?;
         }
         self.dirs.insert(resolved);
+        self.dirty = true;
         Ok(())
     }
 
@@ -346,11 +362,7 @@ impl Vfs {
     /// each alphabetically. `/` merges in the ephemeral `/tmp` (D-033).
     pub fn list(&self, path: &str) -> Result<Vec<LsEntry>, String> {
         let resolved = Self::normalize(path, &self.cwd);
-        let is_dir = if Self::is_tmp(&resolved) {
-            resolved == "/tmp" || self.tmp_dirs.contains(&resolved)
-        } else {
-            self.dirs.contains(&resolved)
-        };
+        let is_dir = self.is_dir_resolved(&resolved);
         if !is_dir {
             return Err(format!("ls: {}: no such directory", path));
         }
@@ -398,22 +410,12 @@ impl Vfs {
         Ok(entries)
     }
 
-    // Introspection helpers kept for future limits UI / debugging.
-    #[allow(dead_code)]
-    pub fn total_bytes(&self) -> usize {
-        self.files.values().map(String::len).sum()
-    }
-
     /// Every file under `path` (recursive), as `(absolute path, content)`,
     /// sorted by path. Merges the ephemeral `/tmp` tree when the target is
     /// `/` or under `/tmp` (D-033) — `grep -r /` sees scratch files too.
     pub fn files_recursive(&self, path: &str) -> Result<Vec<(String, String)>, String> {
         let resolved = Self::normalize(path, &self.cwd);
-        let is_dir = if Self::is_tmp(&resolved) {
-            resolved == "/tmp" || self.tmp_dirs.contains(&resolved)
-        } else {
-            self.dirs.contains(&resolved)
-        };
+        let is_dir = self.is_dir_resolved(&resolved);
         if !is_dir {
             return Err(format!("grep: {}: no such directory", path));
         }
@@ -435,11 +437,23 @@ impl Vfs {
         Ok(out)
     }
 
-    #[allow(dead_code)]
-    pub fn file_count(&self) -> usize {
-        self.files.len()
+    /// Whether the persistent stores changed since the last save.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
+    /// Clear the dirty flag — called by the host after a save landed.
+    pub fn clear_dirty(&mut self) {
+        self.dirty = false;
+    }
+
+    /// Serialize the persistent stores to a JSON blob.
+    ///
+    /// `Vfs` holds only plain data (strings, sets, maps of strings), so
+    /// serialization cannot fail; the `{}` fallback exists only to keep
+    /// this infallible for callers. If it ever did fire, the stored blob
+    /// would be replaced by an empty VFS — revisit this line before
+    /// adding any field that can fail to serialize.
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned())
     }

@@ -103,55 +103,35 @@ fn io_err(message: impl Into<String>) -> Error {
 #[derive(Clone, Default)]
 struct SessionTaskSpawner;
 
-#[cfg(target_arch = "wasm32")]
 impl brush_core::extensions::TaskSpawner for SessionTaskSpawner {
     fn spawn<F>(&self, future: F) -> brush_core::tasks::TaskHandle<F::Output>
     where
         F: std::future::Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        // The browser event loop drives the task; the oneshot receiver is
-        // Send + Sync (its value is Send), which is the contract
-        // `TaskHandle::from_future` requires. A dropped sender means the
-        // task was cancelled (page teardown); brush sees that as an error.
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = tx.send(future.await);
-        });
-        brush_core::tasks::TaskHandle::from_future(async move {
-            rx.await.map_err(|_| Error::from(std::io::Error::new(IoErrorKind::Other, "task cancelled")))
-        })
-    }
-
-    fn spawn_blocking<F>(
-        &self,
-        future: F,
-    ) -> impl std::future::Future<Output = brush_core::tasks::TaskHandle<F::Output>> + Send + use<F>
-    where
-        F: std::future::Future + Send + 'static,
-        F::Output: Send + Sync + 'static,
-    {
-        // Same as brush's wasm layer: with no other threads to run it on,
-        // the handle is yielded once the task has finished.
-        use futures::FutureExt as _;
-        self.spawn(future)
-            .map(|result| brush_core::tasks::TaskHandle::from_future(std::future::ready(result)))
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl brush_core::extensions::TaskSpawner for SessionTaskSpawner {
-    fn spawn<F>(&self, future: F) -> brush_core::tasks::TaskHandle<F::Output>
-    where
-        F: std::future::Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        use futures::FutureExt as _;
-        brush_core::tasks::TaskHandle::from_future(
-            tokio::spawn(future).map(|r| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            // The browser event loop drives the task; the oneshot receiver is
+            // Send + Sync (its value is Send), which is the contract
+            // `TaskHandle::from_future` requires. A dropped sender means the
+            // task was cancelled (page teardown); brush sees that as an error.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = tx.send(future.await);
+            });
+            return brush_core::tasks::TaskHandle::from_future(async move {
+                rx.await.map_err(|_| {
+                    Error::from(std::io::Error::new(IoErrorKind::Other, "task cancelled"))
+                })
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use futures::FutureExt as _;
+            return brush_core::tasks::TaskHandle::from_future(tokio::spawn(future).map(|r| {
                 r.map_err(|e| Error::from(std::io::Error::new(IoErrorKind::Other, e)))
-            }),
-        )
+            }));
+        }
     }
 
     fn spawn_blocking<F>(
@@ -1176,9 +1156,20 @@ fn load_vfs() -> Vfs {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn save_vfs(vfs: &Vfs) {
+fn save_vfs(vfs: &mut Vfs) {
+    if !vfs.is_dirty() {
+        return;
+    }
+    // Only clear the flag when the write actually landed: a quota error
+    // (or no storage at all) leaves the blob stale, and the next command
+    // retries the save.
     if let Some(storage) = local_storage() {
-        let _ = storage.set_item(VFS_KEY, &vfs.to_json());
+        match storage.set_item(VFS_KEY, &vfs.to_json()) {
+            Ok(()) => vfs.clear_dirty(),
+            Err(e) => web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(&format!(
+                "vfs save failed: {e:?}"
+            ))),
+        }
     }
 }
 
@@ -1188,7 +1179,7 @@ fn load_vfs() -> Vfs {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_vfs(_vfs: &Vfs) {}
+fn save_vfs(_vfs: &mut Vfs) {}
 
 // ---------------------------------------------------------------------------
 // The session: one brush shell, one VFS, one command at a time.
@@ -1310,48 +1301,34 @@ impl ShellSession {
         // no timers — brush drives everything through builtins and spawned
         // tasks. IO is a no-op stub on wasm and a real driver on native, so
         // enable_io() is safe on both (D-028).
-        #[cfg(target_arch = "wasm32")]
-        {
-            // A short-lived runtime, only to drive the async builder: with
-            // profile and rc skipped, `build()` just constructs the shell —
-            // it never spawns through the spawner, so dropping the runtime
-            // afterwards is safe (D-035). Every task a command spawns later
-            // goes through SessionTaskSpawner (spawn_local), driven by the
-            // browser's event loop.
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_io()
-                .build()
-                .map_err(|e| format!("tokio runtime build failed: {e}"))?;
-            let shell = rt
-                .block_on(builder.build())
-                .map_err(|e| format!("brush shell build failed: {e}"))?;
-            Ok(Self {
-                shell: tokio::sync::Mutex::new(shell),
-                vfs,
-                busy: AtomicBool::new(false),
-                page: Mutex::new(None),
-            })
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_io()
-                .build()
-                .map_err(|e| format!("tokio runtime build failed: {e}"))?;
-            let shell = rt
-                .block_on(builder.build())
-                .map_err(|e| format!("brush shell build failed: {e}"))?;
-            Ok(Self {
-                shell: tokio::sync::Mutex::new(shell),
-                vfs,
-                rt,
-                busy: AtomicBool::new(false),
-                page: Mutex::new(None),
-            })
-        }
+        //
+        // The runtime drives the async builder: with profile and rc skipped,
+        // `build()` just constructs the shell — it never spawns through the
+        // spawner (D-035). Native keeps the runtime and blocks on it
+        // (`run_blocking`); on wasm the field is cfg'd out and the runtime
+        // is simply dropped — the browser event loop drives `run` directly,
+        // and every task a command spawns later goes through
+        // SessionTaskSpawner (spawn_local).
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .map_err(|e| format!("tokio runtime build failed: {e}"))?;
+        let shell = rt
+            .block_on(builder.build())
+            .map_err(|e| format!("brush shell build failed: {e}"))?;
+        Ok(Self {
+            shell: tokio::sync::Mutex::new(shell),
+            vfs,
+            #[cfg(not(target_arch = "wasm32"))]
+            rt,
+            busy: AtomicBool::new(false),
+            page: Mutex::new(None),
+        })
     }
 
-    /// The session's filesystem, shared with the shell and host tests.
+    /// The session's filesystem, exposed for the host tests to inspect.
+    /// Production code reaches the VFS through the field directly.
+    #[cfg(test)]
     pub fn vfs(&self) -> &Arc<Mutex<Vfs>> {
         &self.vfs
     }
@@ -1418,9 +1395,9 @@ impl ShellSession {
 /// Clears the per-command state when the run future ends — however it
 /// ends. An async future can be dropped mid-await (a cancelled turn),
 /// which the old synchronous `block_on` design could not experience; the
-/// guard is what makes cleanup unconditional: the VFS is saved, the slots
-/// are cleared, and the busy flag goes off last so no new command can
-/// start while the slots are still bound.
+/// guard is what makes cleanup unconditional: the VFS is saved if a
+/// command changed it, the slots are cleared, and the busy flag goes off
+/// last so no new command can start while the slots are still bound.
 ///
 /// Known edge (accepted for MVP): cancelling mid-pipeline leaves brush's
 /// already-spawned tasks running against the cleared slots; a builtin in
@@ -1432,8 +1409,8 @@ struct RunGuard<'a> {
 
 impl Drop for RunGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(vfs) = self.session.vfs.lock() {
-            save_vfs(&vfs);
+        if let Ok(mut vfs) = self.session.vfs.lock() {
+            save_vfs(&mut vfs);
         }
         clear_vfs_slot();
         clear_page_slot();

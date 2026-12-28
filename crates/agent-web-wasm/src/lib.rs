@@ -241,6 +241,30 @@ async fn run_turn_inner(inner: &Arc<Inner>, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Settle a JS promise exactly once from a Rust result: `Ok` resolves with
+/// `on_ok(value)`, `Err` rejects with the error's `Display` string — the
+/// single rejection shape the JS layer knows how to render. `send` and
+/// `shell` both drive their async work through this, so the settle path
+/// (and the error format) live in one place and a future cannot forget a
+/// branch and leave the promise hanging.
+fn settle_promise<T, E>(
+    resolve: Function,
+    reject: Function,
+    result: Result<T, E>,
+    on_ok: impl FnOnce(T) -> JsValue,
+) where
+    E: std::fmt::Display,
+{
+    match result {
+        Ok(value) => {
+            let _ = resolve.call1(&JsValue::NULL, &on_ok(value));
+        }
+        Err(error) => {
+            let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error.to_string()));
+        }
+    }
+}
+
 /// A running agent.
 #[wasm_bindgen]
 pub struct Agent {
@@ -255,13 +279,8 @@ impl Agent {
         js_sys::Promise::new(&mut move |resolve, reject| {
             let inner = self.inner.clone();
             let text = text.to_owned();
-            let finish = move |result: Result<()>| match result {
-                Ok(()) => {
-                    let _ = resolve.call0(&JsValue::NULL);
-                }
-                Err(error) => {
-                    let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error.to_string()));
-                }
+            let finish = move |result: Result<()>| {
+                settle_promise(resolve, reject, result, |_| JsValue::NULL)
             };
             #[cfg(target_arch = "wasm32")]
             wasm_bindgen_futures::spawn_local(async move { finish(run_turn(&inner, &text).await) });
@@ -311,18 +330,20 @@ impl Agent {
         js_sys::Promise::new(&mut move |resolve, reject| {
             let inner = self.inner.clone();
             let command = command.to_owned();
-            let finish = move |result: Result<String, anyhow::Error>| match result {
-                Ok(text) => {
-                    let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str(&text));
-                }
-                Err(error) => {
-                    let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error.to_string()));
-                }
+            let finish = move |result: Result<String>| {
+                settle_promise(resolve, reject, result, |text| JsValue::from_str(&text))
             };
             #[cfg(target_arch = "wasm32")]
             wasm_bindgen_futures::spawn_local(async move {
-                let output = inner.shell.run(&command).await.map_err(anyhow::Error::msg)?;
-                finish(Ok(output.format()));
+                // Settle with the full result (never `?` out): a failed
+                // command must reject the promise, not leave it pending.
+                let result = inner
+                    .shell
+                    .run(&command)
+                    .await
+                    .map(|out| out.format())
+                    .map_err(anyhow::Error::msg);
+                finish(result);
             });
             // Host target (cargo check / tests): no browser event loop, so
             // the command is driven inline on the session's runtime.

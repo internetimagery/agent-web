@@ -21,7 +21,9 @@ futures = { version = "0.3", default-features = false, features = ["std", "execu
 tokio = { version = "1", default-features = false, features = ["sync", "rt"] }
 # brush-core: the shell engine bundled into our wasm (D-027). Default
 # features only — it declares trimmed wasm32 deps itself (getrandom
-# wasm_js, jiff js, uuid js) and is CI-proven on wasm32-unknown-unknown.
+# wasm_js, jiff js, uuid js). Upstream builds for wasm32-unknown-unknown
+# but publishes no CI badge for it; our own wasm build (make build) is
+# the proof that matters here.
 brush-core = "0.6"
 # grep builtin (D-033); already in the lockfile transitively via oi-kit.
 regex = "1"
