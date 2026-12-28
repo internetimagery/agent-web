@@ -1532,6 +1532,7 @@ impl ToolProvider<Session> for ShellTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::Future;
 
     fn session() -> ShellSession {
         ShellSession::new().expect("shell session builds")
