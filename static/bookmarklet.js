@@ -10,8 +10,9 @@
 //   1. Toggles an iframe pointing at HOST/app.html. The iframe runs on
 //      OUR origin: the agent runtime, its wasm, its GUI, config, and API
 //      keys all live there. The host page never sees any of that.
-//   2. Provides the tool set (DEFAULT_TOOLS below, or override with
-//      window.__agentWebTools before clicking) as pure JSON data.
+//   2. Provides the tool set (DEFAULT_TOOLS below) as pure JSON data.
+//      The set is fixed: no page-side override (D-034 peeled the custom
+//      tools extension point back to basics).
 //   3. Runs a page-side bridge: the only code that executes in the page.
 //      The iframe asks to invoke tools; the bridge runs their `source`
 //      (async function body, `args` in scope) on the page.
@@ -138,17 +139,6 @@ const DEFAULT_TOOLS = [
     return;
   }
 
-  // Hostname glob match for tool `hosts` (defense in depth; the runtime
-  // also hides non-matching tools from the model).
-  const hostMatches = (patterns, hostname) =>
-    !patterns || patterns.length === 0 ||
-    patterns.some((p) => {
-      const re = new RegExp(
-        "^" + p.split("*").map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$",
-      );
-      return re.test(hostname);
-    });
-
   // Page-side bridge (idempotent — safe across repeated clicks).
   if (!window.__agentWebBridge) {
     window.__agentWebBridge = true;
@@ -163,20 +153,15 @@ const DEFAULT_TOOLS = [
         reply({
           kind: "hello-ack",
           url: location.href,
-          tools: window.__agentWebTools || DEFAULT_TOOLS,
+          tools: DEFAULT_TOOLS,
         });
         return;
       }
 
       if (msg.kind === "tool:call") {
-        const tools = window.__agentWebTools || DEFAULT_TOOLS;
-        const tool = tools.find((t) => t.name === msg.name);
+        const tool = DEFAULT_TOOLS.find((t) => t.name === msg.name);
         if (!tool) {
           reply({ kind: "tool:result", id: msg.id, ok: false, result: `unknown tool: ${msg.name}` });
-          return;
-        }
-        if (!hostMatches(tool.hosts, location.hostname)) {
-          reply({ kind: "tool:result", id: msg.id, ok: false, result: `tool not available on ${location.hostname}` });
           return;
         }
         let ok = true;

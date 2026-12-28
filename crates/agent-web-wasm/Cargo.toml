@@ -20,6 +20,9 @@ futures = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 brush-core = { workspace = true }
+# grep builtin (D-033): already in the tree transitively via oi-kit-agent,
+# so this adds no new vendored code.
+regex = { workspace = true }
 wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }
 serde = { workspace = true }

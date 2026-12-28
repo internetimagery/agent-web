@@ -18,6 +18,5 @@ pub mod openai_provider;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod provider;
 pub mod shell;
-pub mod skills;
 pub mod store;
 pub mod vfs;

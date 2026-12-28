@@ -23,6 +23,8 @@ tokio = { version = "1", default-features = false, features = ["sync", "rt"] }
 # features only — it declares trimmed wasm32 deps itself (getrandom
 # wasm_js, jiff js, uuid js) and is CI-proven on wasm32-unknown-unknown.
 brush-core = "0.6"
+# grep builtin (D-033); already in the lockfile transitively via oi-kit.
+regex = "1"
 tokio-util = { version = "0.7", default-features = false }
 wasm-bindgen = "0.2"
 js-sys = "0.3"

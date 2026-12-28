@@ -13,9 +13,6 @@
 //     broker.shell(command);         // Promise<string> — D-027: run a
 //                                    // command in the agent's shell (VFS)
 //     broker.siteOrigin;             // D-030: verified http(s) site or null
-//     broker.allowAlways(toolName);  // grant | null for current site
-//     broker.revokePermission(toolName);
-//     broker.listPermissions();      // current-site grants
 //
 //   Conversation (D-025: send/stop/reply live HERE, not on the broker):
 //     conv.send(text);  // Promise — refuses when running or locked elsewhere
@@ -43,7 +40,7 @@
 
 import init, { start as wasmStart } from "./pkg/agent_web_wasm.js";
 import { Store, autoTitle, LIMITS } from "./store.js";
-import { Permissions, decideConfirm, isHttpOrigin } from "./permissions.js";
+import { isHttpOrigin } from "./permissions.js";
 import { buildWasmConfig } from "./settings.js";
 
 const HELLO_TIMEOUT_MS = 1500;
@@ -218,7 +215,6 @@ class Broker {
   constructor(onEvent, config) {
     this.onEvent = onEvent;
     this.store = new Store();
-    this.permissions = new Permissions();
     this.#wasmConfig = buildWasmConfig(config);
     this.wasm = null;
     this.active = null;
@@ -248,8 +244,7 @@ class Broker {
   }
 
   /// Retain the verified handshake site + tool metadata (D-030). Tool
-  /// definitions stay keyed by name so confirms can show their source and
-  /// always-allow can fingerprint it.
+  /// definitions stay keyed by name so confirms can show their metadata.
   adoptPage(page) {
     this.pageUrl = page ? page.url : null;
     this.siteOrigin = page && isHttpOrigin(page.origin) ? page.origin : null;
@@ -271,28 +266,6 @@ class Broker {
     if (this.running) throw new Error("a turn is already running in this tab");
   }
 
-  // -- site permissions (D-030) ---------------------------------------------
-
-  /// Always-allow `toolName` on the current verified site, using the
-  /// retained handshake source. Null when standalone/unverified/unknown.
-  allowAlways(toolName) {
-    const tool = this.toolsByName.get(toolName);
-    if (!this.siteOrigin || !tool) return null;
-    if (typeof tool.source !== "string" || tool.source.length === 0) return null;
-    return this.permissions.allowAlways(this.siteOrigin, tool.name, tool.source);
-  }
-
-  /// Revoke `toolName` on the current verified site.
-  revokePermission(toolName) {
-    if (!this.siteOrigin) return false;
-    return this.permissions.revoke(this.siteOrigin, toolName);
-  }
-
-  /// Current verified site's stored always-allow grants.
-  listPermissions() {
-    return this.siteOrigin ? this.permissions.list(this.siteOrigin) : [];
-  }
-
   /// Lazy wasm init: nothing is fetched until the first conversation use.
   async ensureWasm() {
     if (this.wasm) return;
@@ -302,7 +275,6 @@ class Broker {
     this.adoptPage(page);
     const options = {
       onEvent: (json) => this.handleEvent(json),
-      pageUrl: page ? page.url : undefined,
       tools: page && page.tools.length ? page.tools : undefined,
     };
     // D-031: pass provider config only when configured. No config argument
@@ -312,8 +284,9 @@ class Broker {
   }
 
   /// Stamp events with the conversation id (D-025 amends D-003), grow the
-  /// persisted display log, and auto-answer `confirm` when D-030's saved
-  /// rule matches (otherwise expose tool/site metadata for the dialog).
+  /// persisted display log, and expose verified-site + tool metadata on
+  /// `confirm` events for the per-call trust dialog (D-034: allow/deny is
+  /// per call — nothing is remembered).
   handleEvent(json) {
     let ev = null;
     try {
@@ -332,33 +305,12 @@ class Broker {
 
     if (ev.type === "confirm") {
       const tool = this.toolsByName.get(ev.name) || null;
-      const decision = decideConfirm({
-        origin: this.siteOrigin,
-        tool,
-        state: this.permissions.snapshot(),
-      });
-      if (decision.autoAllow) {
-        this.wasm?.reply(ev.id, true);
-        ev.autoAllowed = true;
-        ev.site = this.siteOrigin;
-        if (id) {
-          this.store.append(id, {
-            role: "system",
-            text: `auto-allowed ${ev.name} on ${this.siteOrigin}`,
-            origin,
-            kind: "auto_allow",
-          });
-        }
-        this.onEvent(JSON.stringify(ev));
-        return;
-      }
-      // Not auto-allowed: give the UI the verified site + retained tool
-      // source for the trust dialog (nulls disable always-allow).
+      // Verified site + tool metadata for the trust dialog; the answer is
+      // per call (allow/deny), never stored.
       ev.site = this.siteOrigin;
       ev.tool = tool
         ? {
             name: tool.name,
-            source: typeof tool.source === "string" ? tool.source : null,
             description: typeof tool.description === "string" ? tool.description : "",
             requiresPermission: !!tool.requiresPermission,
           }

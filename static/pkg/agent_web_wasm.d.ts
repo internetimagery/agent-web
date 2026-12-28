@@ -98,7 +98,6 @@ export function install_panic_hook(): void;
  * - `systemPrompt` (optional): replaces the default system prompt.
  * - `tools` (optional): D-015 tool definitions, as pure data.
  * - `config` (optional): opinionated bag (`model`, `baseUrl`, `apiKey`, ...).
- * - `pageUrl` (optional): the host page URL, for tool `hosts` filtering.
  */
 export function start(options: any): Agent;
 

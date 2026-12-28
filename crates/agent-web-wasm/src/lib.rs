@@ -8,7 +8,6 @@
 //!   systemPrompt,  // optional — replaces the default system prompt
 //!   tools,         // optional — D-015 tool definitions, as pure data
 //!   config,        // optional — opinionated bag (model, baseUrl, apiKey, ...)
-//!   pageUrl,       // optional — the host page URL (tool `hosts` filtering)
 //! });
 //! agent.send("do the thing");   // -> Promise, resolves when the turn ends
 //! agent.stop();                 // cancel the running turn
@@ -44,7 +43,6 @@ use glue::openai_provider::{OpenAiProvider, DEFAULT_BASE_URL};
 #[cfg(not(target_arch = "wasm32"))]
 use glue::provider::FakeProvider;
 use glue::shell::{ShellSession, ShellTools};
-use glue::skills;
 use glue::store::{Listener, Runtime, SendSync, Session, Store, Effect};
 
 use anyhow::Result;
@@ -66,8 +64,12 @@ const MAX_PASSES: usize = 200;
 const DEFAULT_SYSTEM_PROMPT: &str = "You are agent-web, an assistant running in the \
 user's browser. You can use the provided tools to read and act on the page. You also \
 have a `shell` tool: a small in-browser shell over a virtual filesystem that persists \
-across turns (builtins: echo, pwd, cd, ls, cat, mkdir, rm, write, true, false, source; \
-`>`/`>>`/`<` redirection works over the VFS, e.g. `echo hey > file.txt`). Use the shell to \
+across turns (builtins: echo, pwd, cd, ls, cat, mkdir, rm, write, grep, true, false, \
+source; `>`/`>>`/`<` redirection works over the VFS, e.g. `echo hey > file.txt`). \
+Scratch space lives in `/tmp`: it is not persisted and disappears on reload. \
+Playbooks may live in `/skills` as markdown files — read them with `cat`, search \
+them with `grep -r`, and write new ones with `write` or `cat > /skills/name.md`. \
+Use the shell to \
 take notes, stage text, and run multi-step commands. Be concise. When a tool's result \
 matters, quote the parts you relied on.";
 
@@ -114,26 +116,12 @@ fn model_config(config: &Option<serde_json::Value>) -> ModelConfig {
     }
 }
 
-/// The hostname of a URL, parsed without web-sys so it works everywhere.
-fn hostname_of(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = host.rsplit_once('@').map(|(_, h)| h).unwrap_or(host);
-    let host = host.split(':').next().unwrap_or("");
-    if host.is_empty() {
-        None
-    } else {
-        Some(host.to_owned())
-    }
-}
-
 /// Everything one `Agent` owns.
 struct Inner {
     store: Arc<Store>,
     provider: Arc<dyn Provider>,
     system_prompt: String,
     tools: Vec<ToolDef>,
-    page_hostname: Option<String>,
     bridge: Arc<Bridge>,
     approvals: Arc<Approvals>,
     model: ModelConfig,
@@ -176,20 +164,8 @@ async fn run_turn_inner(inner: &Arc<Inner>, text: &str) -> Result<()> {
     // `shell` tool (D-027) is always offered; a host page tool named
     // `shell` wins instead (oi-kit bails on duplicate tool names across
     // providers, so the host is never shadowed).
-    //
-    // The system prompt is composed per turn: the host/default prompt plus
-    // the /skills index, rebuilt from the VFS every turn so user edits and
-    // deletions take effect immediately. A poisoned lock must not take the
-    // turn down — the VFS state is still usable.
-    let skills_index = {
-        let vfs = inner.shell.vfs().lock().unwrap_or_else(|e| e.into_inner());
-        skills::index_section(&vfs)
-    };
     let mut steps: Vec<Step<Session, Effect>> = Vec::new();
-    steps.push(Step::Operation(Arc::new(SystemPromptOp(format!(
-        "{}{skills_index}",
-        inner.system_prompt
-    )))));
+    steps.push(Step::Operation(Arc::new(SystemPromptOp(inner.system_prompt.clone()))));
     let emit: Listener = {
         // The store's listener, for tool_call/tool_result/confirm events.
         let store = inner.store.clone();
@@ -206,7 +182,6 @@ async fn run_turn_inner(inner: &Arc<Inner>, text: &str) -> Result<()> {
     if !inner.tools.is_empty() {
         let page_tools = PageTools::new(
             inner.tools.clone(),
-            inner.page_hostname.clone(),
             inner.bridge.clone(),
             inner.approvals.clone(),
             emit,
@@ -389,7 +364,6 @@ fn opt_tools(options: &JsValue) -> Result<Vec<ToolDef>, JsValue> {
 /// - `systemPrompt` (optional): replaces the default system prompt.
 /// - `tools` (optional): D-015 tool definitions, as pure data.
 /// - `config` (optional): opinionated bag (`model`, `baseUrl`, `apiKey`, ...).
-/// - `pageUrl` (optional): the host page URL, for tool `hosts` filtering.
 #[wasm_bindgen]
 pub fn start(options: JsValue) -> Result<Agent, JsValue> {
     let on_event = js_sys::Reflect::get(&options, &JsValue::from_str("onEvent"))
@@ -404,8 +378,6 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
 
     let tools = opt_tools(&options)?;
     let config = opt_json(&options, "config");
-    let page_url = opt_string(&options, "pageUrl");
-    let page_hostname = page_url.as_deref().and_then(hostname_of);
 
     let bridge = Arc::new(Bridge::new());
     bridge::install_listener(bridge.clone());
@@ -434,7 +406,6 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
             system_prompt: opt_string(&options, "systemPrompt")
                 .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_owned()),
             tools,
-            page_hostname,
             bridge,
             approvals: Arc::new(Approvals::new()),
             model: model_config(&config),
@@ -513,7 +484,6 @@ mod tests {
             provider,
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_owned(),
             tools,
-            page_hostname: None,
             bridge: Arc::new(Bridge::new()),
             approvals,
             model: model_config(&None),
@@ -638,7 +608,6 @@ mod tests {
             description: "greet someone".into(),
             source: "return `hi ${args.who}`;".into(),
             parameters,
-            hosts: Vec::new(),
             requires_permission: false,
             timeout: None,
         };
@@ -654,14 +623,6 @@ mod tests {
         let result = events.iter().find(|e| e["type"] == "tool_result").unwrap();
         assert_eq!(result["ok"], false);
         assert!(result["result"].as_str().unwrap().contains("browser"));
-    }
-
-    #[test]
-    fn hostname_parsing() {
-        assert_eq!(hostname_of("https://jira.example.com/a/b?c=1").as_deref(), Some("jira.example.com"));
-        assert_eq!(hostname_of("http://localhost:8787/").as_deref(), Some("localhost"));
-        assert_eq!(hostname_of("user@host.com").as_deref(), Some("host.com"));
-        assert_eq!(hostname_of(""), None);
     }
 
     /// D-025: a finished turn's conversation serializes, loads back into
@@ -695,24 +656,12 @@ mod tests {
     }
 
     #[test]
-    fn host_glob_matching() {
-        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(bridge::host_matches(&p(&["*.atlassian.net"]), "acme.atlassian.net"));
-        assert!(!bridge::host_matches(&p(&["*.atlassian.net"]), "atlassian.net.evil.com"));
-        assert!(bridge::host_matches(&p(&["app.github.io"]), "app.github.io"));
-        assert!(!bridge::host_matches(&p(&["app.github.io"]), "other.github.io"));
-        assert!(bridge::host_matches(&p(&[]), "anything.example"));
-        assert!(bridge::host_matches(&p(&["*"]), "whatever"));
-    }
-
-    #[test]
     fn tool_names_validated() {
         let def = |name: &str| ToolDef {
             name: name.into(),
             description: String::new(),
             source: String::new(),
             parameters: Default::default(),
-            hosts: Vec::new(),
             requires_permission: false,
             timeout: None,
         };
@@ -750,7 +699,6 @@ mod tests {
             description: "host shell".into(),
             source: "return `host`;".into(),
             parameters,
-            hosts: Vec::new(),
             requires_permission: false,
             timeout: None,
         };
@@ -776,7 +724,6 @@ mod tests {
             description: "needs approval".into(),
             source: "return args.x;".into(),
             parameters,
-            hosts: Vec::new(),
             requires_permission: true,
             timeout: None,
         };

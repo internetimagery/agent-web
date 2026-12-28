@@ -12,6 +12,11 @@
 //! 512 KB of content in total. Paths are absolute, POSIX-style, and always
 //! start at `/`; `normalize` collapses `.`/`..` and resolves against the
 //! current directory.
+//!
+//! `/tmp` is the exception (D-033): session scratch memory. Everything
+//! under it lives in separate in-memory stores that are skipped by
+//! serialization — never persisted, always gone on reload — with their own
+//! (much larger) caps. `/tmp` itself always exists, like on Linux.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
@@ -20,6 +25,12 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_FILES: usize = 64;
 pub const MAX_TOTAL_BYTES: usize = 512 * 1024;
+/// File cap for the ephemeral `/tmp` store (D-033). Scratch space, not
+/// storage: generous, but a runaway agent must not OOM the tab.
+pub const EPHEMERAL_MAX_FILES: usize = 1024;
+/// Total-content cap for `/tmp` (D-033). In-memory only, so this is RAM —
+/// the browser's own memory is the real ceiling.
+pub const EPHEMERAL_MAX_BYTES: usize = 256 * 1024 * 1024;
 
 /// One entry in an `ls` listing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,18 +41,36 @@ pub struct LsEntry {
 }
 
 /// The whole filesystem: files, directories, and the current directory.
+///
+/// `/tmp` is special (D-033): its files and directories live in the
+/// `tmp_files`/`tmp_dirs` stores, which are skipped by serialization —
+/// session memory, never persisted. `/tmp` itself is implicit (always
+/// exists, never stored), so a `Default`/deserialized VFS still has it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Vfs {
     files: BTreeMap<String, String>,
     dirs: BTreeSet<String>,
     cwd: String,
+    #[serde(skip)]
+    tmp_files: BTreeMap<String, String>,
+    #[serde(skip)]
+    tmp_dirs: BTreeSet<String>,
 }
 
 impl Vfs {
     pub fn new() -> Self {
         let mut dirs = BTreeSet::new();
         dirs.insert("/".to_owned());
-        Self { files: BTreeMap::new(), dirs, cwd: "/".to_owned() }
+        Self { files: BTreeMap::new(), dirs, cwd: "/".to_owned(), ..Default::default() }
+    }
+
+    /// Whether a normalized absolute path is `/tmp` or lives under it.
+    fn is_tmp(resolved: &str) -> bool {
+        resolved == "/tmp" || resolved.starts_with("/tmp/")
+    }
+
+    fn tmp_total_bytes(&self) -> usize {
+        self.tmp_files.values().map(String::len).sum()
     }
 
     /// Resolve `path` against `cwd` into a clean absolute path.
@@ -74,10 +103,24 @@ impl Vfs {
         &self.cwd
     }
 
+    /// Whether `path` resolves to a directory (persistent or `/tmp`).
+    pub fn is_dir(&self, path: &str) -> bool {
+        let resolved = Self::normalize(path, &self.cwd);
+        if Self::is_tmp(&resolved) {
+            return resolved == "/tmp" || self.tmp_dirs.contains(&resolved);
+        }
+        self.dirs.contains(&resolved)
+    }
+
     /// Change the working directory. The target must exist and be a dir.
     pub fn set_cwd(&mut self, path: &str) -> Result<(), String> {
         let resolved = Self::normalize(path, &self.cwd);
-        if !self.dirs.contains(&resolved) {
+        let exists = if Self::is_tmp(&resolved) {
+            resolved == "/tmp" || self.tmp_dirs.contains(&resolved)
+        } else {
+            self.dirs.contains(&resolved)
+        };
+        if !exists {
             return Err(format!("cd: {}: no such directory", path));
         }
         self.cwd = resolved;
@@ -88,12 +131,18 @@ impl Vfs {
     /// `VfsStream::open` for the noclobber `CreateNew` hint (D-029).
     pub fn exists(&self, path: &str) -> bool {
         let resolved = Self::normalize(path, &self.cwd);
+        if Self::is_tmp(&resolved) {
+            return resolved == "/tmp"
+                || self.tmp_files.contains_key(&resolved)
+                || self.tmp_dirs.contains(&resolved);
+        }
         self.files.contains_key(&resolved) || self.dirs.contains(&resolved)
     }
 
     pub fn read(&self, path: &str) -> Result<String, String> {
         let resolved = Self::normalize(path, &self.cwd);
-        self.files.get(&resolved).cloned().ok_or_else(|| format!("cat: {}: no such file", path))
+        let store = if Self::is_tmp(&resolved) { &self.tmp_files } else { &self.files };
+        store.get(&resolved).cloned().ok_or_else(|| format!("cat: {}: no such file", path))
     }
 
     /// Write `content` to `path`, creating parent directories as needed.
@@ -102,7 +151,33 @@ impl Vfs {
         if resolved == "/" {
             return Err("write: / is a directory".to_owned());
         }
+        if resolved == "/tmp" {
+            return Err("write: /tmp is a directory".to_owned());
+        }
         let size = content.len();
+        if Self::is_tmp(&resolved) {
+            let existing = self.tmp_files.get(&resolved).map(String::len).unwrap_or(0);
+            let total = self.tmp_total_bytes();
+            if !self.tmp_files.contains_key(&resolved) {
+                if self.tmp_files.len() >= EPHEMERAL_MAX_FILES {
+                    return Err(format!("write: /tmp file limit reached ({EPHEMERAL_MAX_FILES} files)"));
+                }
+                if total + size > EPHEMERAL_MAX_BYTES {
+                    return Err(format!(
+                        "write: /tmp limit reached ({} bytes total)",
+                        EPHEMERAL_MAX_BYTES
+                    ));
+                }
+            } else if total - existing + size > EPHEMERAL_MAX_BYTES {
+                return Err(format!(
+                    "write: /tmp limit reached ({} bytes total)",
+                    EPHEMERAL_MAX_BYTES
+                ));
+            }
+            self.tmp_mkdir_parents(&resolved);
+            self.tmp_files.insert(resolved, content.to_owned());
+            return Ok(());
+        }
         let existing = self.files.get(&resolved).map(String::len).unwrap_or(0);
         let total: usize = self.files.values().map(String::len).sum();
         if !self.files.contains_key(&resolved) {
@@ -131,6 +206,41 @@ impl Vfs {
         let resolved = Self::normalize(path, &self.cwd);
         if resolved == "/" {
             return Err("rm: refusing to remove /".to_owned());
+        }
+        if resolved == "/tmp" {
+            return Err("rm: refusing to remove /tmp".to_owned());
+        }
+        if Self::is_tmp(&resolved) {
+            if self.tmp_files.remove(&resolved).is_some() {
+                return Ok(());
+            }
+            if self.tmp_dirs.contains(&resolved) {
+                if !recursive {
+                    return Err(format!("rm: {}: is a directory (use -r)", path));
+                }
+                let prefix = format!("{resolved}/");
+                let doomed_files: Vec<String> = self
+                    .tmp_files
+                    .keys()
+                    .filter(|f| f.starts_with(&prefix))
+                    .cloned()
+                    .collect();
+                let doomed_dirs: Vec<String> = self
+                    .tmp_dirs
+                    .iter()
+                    .filter(|d| d.starts_with(&prefix))
+                    .cloned()
+                    .collect();
+                for f in doomed_files {
+                    self.tmp_files.remove(&f);
+                }
+                for d in doomed_dirs {
+                    self.tmp_dirs.remove(&d);
+                }
+                self.tmp_dirs.remove(&resolved);
+                return Ok(());
+            }
+            return Err(format!("rm: {}: no such file or directory", path));
         }
         if self.files.remove(&resolved).is_some() {
             return Ok(());
@@ -167,7 +277,28 @@ impl Vfs {
     /// Create a directory; with `parents`, create missing ancestors too.
     pub fn mkdir(&mut self, path: &str, parents: bool) -> Result<(), String> {
         let resolved = Self::normalize(path, &self.cwd);
-        if resolved == "/" {
+        if resolved == "/" || resolved == "/tmp" {
+            return Ok(());
+        }
+        if Self::is_tmp(&resolved) {
+            if self.tmp_dirs.contains(&resolved) {
+                return if parents {
+                    Ok(())
+                } else {
+                    Err(format!("mkdir: {}: file exists", path))
+                };
+            }
+            if self.tmp_files.contains_key(&resolved) {
+                return Err(format!("mkdir: {}: not a directory", path));
+            }
+            if !parents {
+                let parent = parent_of(&resolved);
+                if parent != "/tmp" && !self.tmp_dirs.contains(&parent) {
+                    return Err(format!("mkdir: {}: no such directory (use -p)", path));
+                }
+            }
+            self.tmp_mkdir_parents(&resolved);
+            self.tmp_dirs.insert(resolved);
             return Ok(());
         }
         if self.dirs.contains(&resolved) {
@@ -201,11 +332,26 @@ impl Vfs {
         Ok(())
     }
 
+    /// Like `mkdir_parents`, but for paths under `/tmp` (D-033): ancestors
+    /// land in `tmp_dirs`, and `/tmp` itself is implicit.
+    fn tmp_mkdir_parents(&mut self, resolved: &str) {
+        let mut parent = parent_of(resolved);
+        while parent != "/tmp" && parent != "/" {
+            self.tmp_dirs.insert(parent.clone());
+            parent = parent_of(&parent);
+        }
+    }
+
     /// List the direct children of `path`: directories first, then files,
-    /// each alphabetically.
+    /// each alphabetically. `/` merges in the ephemeral `/tmp` (D-033).
     pub fn list(&self, path: &str) -> Result<Vec<LsEntry>, String> {
         let resolved = Self::normalize(path, &self.cwd);
-        if !self.dirs.contains(&resolved) {
+        let is_dir = if Self::is_tmp(&resolved) {
+            resolved == "/tmp" || self.tmp_dirs.contains(&resolved)
+        } else {
+            self.dirs.contains(&resolved)
+        };
+        if !is_dir {
             return Err(format!("ls: {}: no such directory", path));
         }
         let prefix = if resolved == "/" { "/".to_owned() } else { format!("{resolved}/") };
@@ -224,6 +370,26 @@ impl Vfs {
                 });
             }
         }
+        // The ephemeral tree (D-033): `/tmp` shows up under `/` even when
+        // empty; under `/tmp`, list its tmp_dirs/tmp_files.
+        if resolved == "/" {
+            entries.push(LsEntry { name: "tmp".to_owned(), is_dir: true, size: 0 });
+        } else if Self::is_tmp(&resolved) {
+            for dir in self.tmp_dirs.iter() {
+                if dir != &resolved && dir.starts_with(&prefix) && !dir[prefix.len()..].contains('/') {
+                    entries.push(LsEntry { name: dir[prefix.len()..].to_owned(), is_dir: true, size: 0 });
+                }
+            }
+            for (file, content) in self.tmp_files.iter() {
+                if file.starts_with(&prefix) && !file[prefix.len()..].contains('/') {
+                    entries.push(LsEntry {
+                        name: file[prefix.len()..].to_owned(),
+                        is_dir: false,
+                        size: content.len(),
+                    });
+                }
+            }
+        }
         entries.sort_by(|a, b| {
             b.is_dir
                 .cmp(&a.is_dir)
@@ -236,6 +402,37 @@ impl Vfs {
     #[allow(dead_code)]
     pub fn total_bytes(&self) -> usize {
         self.files.values().map(String::len).sum()
+    }
+
+    /// Every file under `path` (recursive), as `(absolute path, content)`,
+    /// sorted by path. Merges the ephemeral `/tmp` tree when the target is
+    /// `/` or under `/tmp` (D-033) — `grep -r /` sees scratch files too.
+    pub fn files_recursive(&self, path: &str) -> Result<Vec<(String, String)>, String> {
+        let resolved = Self::normalize(path, &self.cwd);
+        let is_dir = if Self::is_tmp(&resolved) {
+            resolved == "/tmp" || self.tmp_dirs.contains(&resolved)
+        } else {
+            self.dirs.contains(&resolved)
+        };
+        if !is_dir {
+            return Err(format!("grep: {}: no such directory", path));
+        }
+        let prefix = if resolved == "/" { "/".to_owned() } else { format!("{resolved}/") };
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (file, content) in self.files.iter() {
+            if file.starts_with(&prefix) {
+                out.push((file.clone(), content.clone()));
+            }
+        }
+        if resolved == "/" || Self::is_tmp(&resolved) {
+            for (file, content) in self.tmp_files.iter() {
+                if file.starts_with(&prefix) {
+                    out.push((file.clone(), content.clone()));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
     }
 
     #[allow(dead_code)]
@@ -310,8 +507,9 @@ mod tests {
         vfs.mkdir("adir", false).unwrap();
         let entries = vfs.list("/").unwrap();
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["adir", "dir", "b.txt"]);
-        assert!(entries[0].is_dir && !entries[2].is_dir);
+        // `/tmp` is always listed at the root (D-033), even when empty.
+        assert_eq!(names, vec!["adir", "dir", "tmp", "b.txt"]);
+        assert!(entries[0].is_dir && !entries[3].is_dir);
     }
 
     #[test]
@@ -361,5 +559,57 @@ mod tests {
         assert_eq!(back.cwd(), "/a");
         assert_eq!(back.read("b.txt").unwrap(), "hello");
         assert!(Vfs::from_json("not json").is_err());
+    }
+
+    #[test]
+    fn tmp_works_like_a_directory() {
+        let mut vfs = Vfs::new();
+        // /tmp exists from the start, like on Linux.
+        assert!(vfs.exists("/tmp"));
+        vfs.set_cwd("/tmp").unwrap();
+        vfs.write("scratch.txt", "data").unwrap();
+        assert_eq!(vfs.read("scratch.txt").unwrap(), "data");
+        vfs.mkdir("deep/er", true).unwrap();
+        assert!(vfs.exists("/tmp/deep/er"));
+        // Listing merges: / shows tmp, /tmp shows its children.
+        let root = vfs.list("/").unwrap();
+        assert!(root.iter().any(|e| e.name == "tmp" && e.is_dir));
+        let tmp = vfs.list("/tmp").unwrap();
+        let names: Vec<&str> = tmp.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["deep", "scratch.txt"]);
+        // rm routes too; /tmp itself is protected.
+        vfs.remove("scratch.txt", false).unwrap();
+        assert!(!vfs.exists("/tmp/scratch.txt"));
+        assert!(vfs.remove("/tmp", true).is_err());
+        vfs.remove("deep", true).unwrap();
+        assert!(!vfs.exists("/tmp/deep"));
+    }
+
+    #[test]
+    fn tmp_is_never_serialized() {
+        let mut vfs = Vfs::new();
+        vfs.write("/tmp/secret.txt", "gone on reload").unwrap();
+        vfs.write("kept.txt", "persists").unwrap();
+        let json = vfs.to_json();
+        assert!(!json.contains("secret"), "tmp content must not hit the blob: {json}");
+        let back = Vfs::from_json(&json).unwrap();
+        assert!(!back.exists("/tmp/secret.txt"), "tmp must be empty after reload");
+        assert_eq!(back.read("kept.txt").unwrap(), "persists");
+        // cwd pointing into /tmp survives (it's just a string), and the
+        // directory still exists implicitly.
+        assert!(back.exists("/tmp"));
+    }
+
+    #[test]
+    fn tmp_caps_are_separate_from_persistent_caps() {
+        let mut vfs = Vfs::new();
+        // Fill the persistent store to its file cap...
+        for i in 0..MAX_FILES {
+            vfs.write(&format!("f{i}.txt"), "x").unwrap();
+        }
+        assert!(vfs.write("overflow.txt", "x").is_err());
+        // ...but /tmp has its own, larger budget.
+        vfs.write("/tmp/big.txt", &"x".repeat(1024)).unwrap();
+        assert!(vfs.exists("/tmp/big.txt"));
     }
 }

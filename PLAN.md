@@ -78,17 +78,17 @@ on the single `onEvent` channel (D-003).
 ```
  wasm (iframe)                          bookmarklet bridge (host page)
      │                                          │
-     │  hosts glob match? ── no ──► hidden from model entirely
-     │        │ yes                                        │
-     │  requiresPermission?                             │
-     │        │ yes                                      │
-     │  confirm event ──► GUI shows code + allow/deny   │
-     │        │            agent.reply(id, allow)       │
-     │        │ denied ──► tool result: "user denied"   │
-     │        ▼                                         │
-     │  tool_call event ───────────────────────────────►│
-     │  postMessage {kind:"tool:call", id, name, args} │
-     │                                          ├─ find tool, check host glob
+     │  requiresPermission?                     │
+     │        │ yes                             │
+     │  confirm event ──► GUI shows tool + args │
+     │        │            + allow/deny (per    │
+     │        │            call, D-034)         │
+     │        │            agent.reply(id, allow)
+     │        │ denied ──► tool result: "user denied"
+     │        ▼                                 │
+     │  tool_call event ───────────────────────►│
+     │  postMessage {kind:"tool:call", id, name, args}
+     │                                          ├─ find tool in DEFAULT_TOOLS
      │                                          ├─ run source via new Function
      │                                          │   (Promise.race with timeout)
      │  oneshot resolved ◄──────────────────────┤
@@ -173,9 +173,10 @@ working local system (server + built wasm). No tribal knowledge.
   servers and recording fake provider on ephemeral ports; covers the
   bookmarklet handshake, settings/key hygiene, Bearer-on-POST-only,
   provider errors, `web_fetch` (approval-gated credentialed cross-origin
-  fetch against a suite fixture route) and the skills index (asserted on
-  the recorded system message), plus the full approvals matrix
-  (D-019 amendment).
+  fetch against a suite fixture route), the static `/skills` mention in
+  the system prompt (D-034), the shell VFS (`/tmp` scratch never
+  reaching the persistence blob, `grep -r`, `ls /`), plus per-call
+  approvals (D-019 as amended by D-034).
 
 ---
 
@@ -279,8 +280,8 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
 - **Worth adopting later**:
   - `oi-kit-agent::tool_approval` + `provider-types::permission`
     (`Permission::{AlwaysAllow, AllowOnce, Cancel}`) — our confirm flow
-    is hand-rolled in bridge.rs today; P4's allow-always-per-(site,tool)
-    should evaluate this before inventing more.
+    is hand-rolled in bridge.rs today; D-034 settled on per-call
+    allow/deny, so re-evaluate this only if stored grants ever return.
   - `oi-kit-agent::steer` — queued user guidance between model/tool
     turns; candidate to upgrade the panel's stop button to steer.
   - `provider-types::{context_limit, retry, request_log}` — provider
@@ -365,6 +366,25 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
     definitions — "summarize PR diffs, every time, on every site"
     becomes a permanent script, sidestepping the deferred D-023 settings
     UI. Rides on the shell layer above.
+  - **File-change diffs in the agent view** (user, 2026-12-28 — "not to
+    do now, but a thought"): when a shell command creates/modifies/
+    removes VFS files, render a coding-agent-style diff in the panel.
+    Feasible precisely because we own the whole FS: `Vfs::write`/`remove`
+    are the only mutation paths, so a change journal (path, kind,
+    before/after) drained after each command and shipped as a tool-result
+    extra gives the host everything needed to render unified diffs.
+    Open questions: where in the transcript it renders (tool-result
+    collapse vs. side pane), whether /tmp churn should be muted, and
+    diff rendering cost for large files (cap the hunks).
+  - **A `git` command?** (user, 2026-12-28 — "worth adding?"): real git
+    is out (no subprocesses, no real FS, offline vendoring). But a
+    minimal git-*shaped* layer over the VFS is plausible: `git init`
+    (snapshot marker), `git commit -m` (content-addressed blob tree in
+    the VFS or a sibling localStorage key), `git log`, `git diff` —
+    which would also feed the diff view above. Honest cost: it is a new
+    storage format + builtin set, not a brush feature; value is
+    undo/history for agent-authored files. Decide after the diff view
+    proves the journal shape.
   **Amended 2026-12-16 (D-027, ADOPTED):** the brush spike landed —
   brush-core 0.6 bundled directly into the wasm (+1.58 MB), a Rust VFS
   (`glue/vfs.rs`, localStorage `agent-web:vfs`, caps 64 files/512 KB),
@@ -442,13 +462,29 @@ Family survey (2026-12-16, reference checkout) — what else is out there:
   VFS via vendored brush-core patch #5 (`open_file` hook + `VfsStream`);
   30/30 cargo + 21/21 node. Supersedes D-027's "no file redirection"
   bullet.
+  **D-033 done** (2026-12-28): Linux-like shell — custom VFS `grep`
+  builtin (brush coreutils has no grep; regex crate, GNU exit codes,
+  `-r` over VFS incl. `/tmp`), ephemeral `/tmp` session memory inside
+  the VFS (`serde(skip)` → never persisted, 1024 files / 256 MB caps),
+  and a `SessionTaskSpawner` keeping all brush tasks on the runtime
+  thread so native tests match the wasm threading model. 61/61 cargo +
+  16/16 browser.
 - **P4** page tools polish — **D-030 done** (2026-12-27): JS-only
   allow-always scoped to verified origin + tool + source fingerprint,
   trust dialog, site-badge revocation popover; oi-kit `tool_approval`/
   `permission` evaluated and skipped (Rust API change outside slice).
   **D-032 done** (2026-12-28): `web_fetch` bridge tool (approval-gated,
   credentialed, CORS-honest) + `/skills` playbook layer (VFS markdown
-  indexed into the per-turn system prompt). Subagent still pending.
+  indexed into the per-turn system prompt; amended by D-033: the
+  filename stem is the canonical title, frontmatter carries only the
+  description). Subagent still pending.
+  **D-034 done** (2026-12-28): peeled back to basics — approvals slim
+  to per-call allow/deny (D-030's grant machinery removed), the custom
+  `__agentWebTools` override + `hosts` glob mechanism removed (the tool
+  set is the fixed built-in trio), and the skills layer reduced to a
+  static `/skills` mention in the system prompt (no seed, no index;
+  `/skills` is an ordinary VFS directory). Supersedes D-030's grants and
+  D-032's index/seed.
   *(Pillar 2+3)*
 - **P5** packaging, bookmarklet minify, hosting. *(Pillar 1+3)*
 
@@ -483,7 +519,7 @@ The user's journey is three moments; design each one.
 - DONE: floating panel, bottom-right, 380×520 → proposed **480×680**
   (D-024, proposed); resizable later if asked. Chat stream with deltas,
   tool-activity lines (`tool → run_js(...)`), **confirmation dialog**
-  with allow/deny (allow-always is P4), stop button, empty-state hint.
+  with per-call Allow / Deny (D-034), stop button, empty-state hint.
 - DONE: status dot — grey idle / pulsing amber thinking.
 - DONE (UX): app body uses `background: Canvas` and the frame is
   transparent, so dark host pages get no white flash (0ecfd6f).
@@ -514,16 +550,17 @@ The user's journey is three moments; design each one.
   runs inside wasm, not on the page. Study the goose implementation in P1.
 
 ### 3.6 Trust & safety presentation (non-negotiables)
-- DONE (D-030): confirm-gated tools show a trust dialog with tool name,
-  verified target origin, escaped source + args; Allow once / Always
-  allow on `<origin>` / Deny. Always-allow is scoped to exact verified
-  origin + tool name + source fingerprint in iframe-origin localStorage;
-  standalone/opaque sites never persist. Badge popover revokes
-  current-site grants; provider settings landed separately via D-031
+- DONE (D-030, slimmed by D-034): confirm-gated tools show a trust dialog
+  with tool name, verified target origin, description + args; Allow /
+  Deny — **per call, nothing remembered** (D-034 removed D-030's
+  always-allow grants, fingerprints and revoke popover). Badge popover
+  now shows static trust-model copy (verified site, per-call approvals);
+  provider settings landed separately via D-031
   (Settings-lite), with the key kept iframe-origin and injected only into
   wasm start; the rest of D-023 remains deferred.
-- Every `run_js`-class tool shows code + target site before execution.
-- "Allow always" is per-site, stored in iframe-origin localStorage.
+- Every `run_js`-class tool shows its arguments + target site before execution.
+- Approvals are per-call by design; if grants ever return, they re-enter
+  as a new decision, not a resurrection of D-030.
 - Clear-conversation is one click in settings; data never leaves the
   browser except provider API calls the user configured.
 

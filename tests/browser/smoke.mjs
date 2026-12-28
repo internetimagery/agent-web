@@ -6,7 +6,7 @@
 // fake provider). Run with `make test-browser`.
 //
 // What it proves, in a real browser:
-//   - standalone badge + "never remembered" popover copy;
+//   - standalone badge + site popover copy;
 //   - bookmarklet -> iframe -> handshake -> verified-site badge;
 //   - settings UI: all 5 presets with verified defaults, save/persist,
 //     key never rendered back into the DOM;
@@ -16,14 +16,13 @@
 //   - provider fetch errors surface as concise assistant messages
 //     (no wasm/JsValue dumps, no double period — e021482);
 //   - web_fetch: approval-gated, really fetches a cross-origin fixture
-//     (credentialed CORS), JSON result reaches the model, allow-once
-//     persists nothing;
-//   - skills: the seeded /skills playbook is indexed into the per-turn
-//     system prompt (asserted on the recorded provider request);
-//   - approvals: deny (no persistence), allow-once (end-to-end tool
-//     result, no persistence), always-allow (fingerprint persisted,
-//     auto-allow log, no second dialog), source-change re-prompts,
-//     revoke via the badge popover;
+//     (credentialed CORS), JSON result reaches the model;
+//   - skills: the system prompt statically mentions /skills (D-034 —
+//     no index, no seed; asserted on the recorded provider request);
+//   - shell VFS: /tmp is writable scratch that never reaches the
+//     persistence blob, `ls /` shows it, and grep searches both trees;
+//   - approvals: per-call allow/deny (D-034) — deny runs nothing, allow
+//     runs end-to-end; nothing is ever persisted;
 //   - storage isolation: host page storage stays empty, iframe storage
 //     is namespaced `agent-web:*`.
 //
@@ -42,7 +41,6 @@ const STATIC = path.join(REPO, "static");
 const ARTIFACTS = path.join(HERE, "artifacts");
 
 const SETTINGS_KEY = "agent-web:settings";
-const PERMISSIONS_KEY = "agent-web:permissions";
 const SUITE_KEY = "sk-suite-secret-42";
 
 function assert(cond, msg) {
@@ -147,6 +145,21 @@ async function readJson(client, key) {
   try { return JSON.parse(raw); } catch { return "CORRUPT"; }
 }
 
+/// Completed tool turns in the log ("Got the tool result: ..." is the
+/// fake provider's summary of every tool result, once per turn).
+const toolResultCount = (client) =>
+  client.exec("const t = document.getElementById('log').textContent; return (t.match(/Got the tool result/g) || []).length;");
+
+/// Run one shell command through chat and wait for its turn to finish:
+/// the UI refuses to send while a turn is running, so every command
+/// needs its own completion wait before the next one.
+async function runShell(client, command) {
+  const before = await toolResultCount(client);
+  await sendChat(client, `call shell command="${command}"`);
+  await waitFor(async () => (await toolResultCount(client)) > before,
+    { timeout: 30000, msg: `shell turn for: ${command}` });
+}
+
 async function openSettings(client) {
   await client.exec(`
     document.getElementById("settings-toggle").click();
@@ -208,8 +221,7 @@ async function waitConfirmGone(client) {
     { timeout: 5000, msg: "dialog dismissed" });
 }
 
-/// Click a visible button by exact text, or by prefix (for the
-/// "Always allow on <origin>" label).
+/// Click a visible button by exact text (or prefix).
 async function clickButton(client, text) {
   await client.exec(`
     const b = Array.from(document.querySelectorAll("button")).find(
@@ -226,7 +238,7 @@ async function clickButton(client, text) {
 const scenarios = [];
 const scenario = (name, fn) => scenarios.push({ name, fn });
 
-scenario("standalone: badge + never-remembered popover", async (ctx) => {
+scenario("standalone: badge + site popover", async (ctx) => {
   const { client, app } = ctx;
   await client.frameTop();
   await client.nav(`${app.origin}/app.html`);
@@ -239,9 +251,9 @@ scenario("standalone: badge + never-remembered popover", async (ctx) => {
   const panel = await waitFor(async () =>
     client.exec(
       "const p = document.getElementById('permpanel'); return p.hidden ? null : p.textContent;",
-    ), { timeout: 5000, msg: "permissions popover" });
+    ), { timeout: 5000, msg: "site popover" });
   assert(panel.includes("No verified site"), "popover must explain standalone mode");
-  assert(panel.includes("never remembered"), "popover must state tools are not remembered");
+  assert(panel.includes("no page tools"), "popover must state there are no page tools");
   await client.exec(`document.getElementById("ctx").click(); return true;`);
 });
 
@@ -362,8 +374,8 @@ scenario("web_fetch: approval-gated cross-origin fetch returns JSON", async (ctx
   assert(dlg.includes("web_fetch"), "dialog names the tool");
   assert(dlg.includes(ctx.hostOrigin), "dialog shows the verified origin");
   assert(dlg.includes(fixtureUrl), "dialog shows the destination URL");
-  assert(dlg.includes("fetch"), "dialog shows the tool source");
-  await clickButton(client, "Allow once");
+  assert(dlg.includes("nothing is remembered"), "dialog states the choice is per-call");
+  await clickButton(client, "Allow");
   await waitConfirmGone(client);
   // The tool really fetched: the fixture server saw the GET…
   await waitFor(async () =>
@@ -372,15 +384,12 @@ scenario("web_fetch: approval-gated cross-origin fetch returns JSON", async (ctx
   // …and the JSON result reached the model (the fake summarizes it; the
   // summary carries the fixture text because the JSON stays under 240 chars).
   await waitLog(client, "hello from the fixture");
-  const perms = await readJson(client, PERMISSIONS_KEY);
-  const entry = perms && perms !== "CORRUPT" ? perms.sites?.[ctx.hostOrigin]?.web_fetch : null;
-  assert(!entry, "allow-once must not persist a web_fetch grant");
 });
 
-scenario("skills: seeded playbook is indexed into the system prompt", async (ctx) => {
+scenario("skills: system prompt mentions /skills, no index is injected", async (ctx) => {
   const { client, fake } = ctx;
-  // Fresh profile => the VFS was seeded with /skills/web-fetch.md at load;
-  // the per-turn system prompt must carry the skills index. Prove it via
+  // D-034: no seed, no per-turn index — but the static system prompt must
+  // still tell the agent that playbooks may live in /skills. Prove it via
   // the recorded request: the system prompt goes out as messages[0].
   fake.resetRecords();
   await sendChat(client, "hello");
@@ -390,8 +399,49 @@ scenario("skills: seeded playbook is indexed into the system prompt", async (ctx
   const post = fake.records.find(
     (r) => r.method === "POST" && r.path.endsWith("/chat/completions"));
   const bodyText = JSON.stringify(post.body);
-  assert(bodyText.includes("## Skills"), "system prompt carries the skills index");
-  assert(bodyText.includes("web-fetch"), "skills index lists the seeded skill");
+  assert(bodyText.includes("/skills"), "system prompt mentions /skills");
+  assert(!bodyText.includes("## Skills"), "no skills index is injected");
+});
+
+scenario("shell: /tmp is ephemeral scratch; grep searches the VFS", async (ctx) => {
+  const { client } = ctx;
+  // Currently in the app frame (the skills scenario left us there). The
+  // shell tool needs no approval; the fake provider summarizes each tool
+  // result into the log, so every assertion waits for a unique marker.
+
+  // 1. /tmp is real scratch: write with redirection, read it back.
+  await runShell(client, "echo alpha-scratch > /tmp/a.txt");
+  await runShell(client, "cat /tmp/a.txt");
+  await waitLog(client, "Got the tool result: alpha-scratch");
+
+  // 2. grep -r over /tmp: two files => several inputs => every match
+  //    line carries its filename prefix.
+  await runShell(client, "echo beta-scratch > /tmp/b.txt");
+  await runShell(client, "grep -r scratch /tmp");
+  await waitLog(client, "/tmp/b.txt:beta-scratch");
+
+  // 3. grep also searches the persistent tree: /skills is an ordinary
+  //    directory (D-034 — no seed), so a user-written playbook is just
+  //    a file. Redirection creates the parent dirs on the way. (One input
+  //    file => grep prints no filename prefix, GNU-style.)
+  await runShell(client, "echo use web_fetch for URLs > /skills/mine.md");
+  await runShell(client, "grep -r web_fetch /skills");
+  await waitLog(client, "Got the tool result: use web_fetch for URLs");
+
+  // 4. `ls /` shows tmp next to skills (dirs get a trailing slash). The
+  //    log renders agent messages as markdown, so the two lines arrive
+  //    joined without a newline in textContent.
+  await runShell(client, "ls /");
+  await waitLog(client, "Got the tool result: skills/tmp/");
+
+  // 5. /tmp never reaches persistence: the VFS blob is what survives a
+  //    reload (tmp_files is #[serde(skip)]), so the blob must carry the
+  //    user-written skill but no scratch content.
+  const blob = await readJson(client, "agent-web:vfs");
+  assert(blob && blob !== "CORRUPT", "VFS blob is persisted");
+  const blobText = JSON.stringify(blob);
+  assert(!blobText.includes("scratch"), "tmp content must never be persisted");
+  assert(blobText.includes("mine.md"), "persistent files are still in the blob");
 });
 
 scenario("settings: changing the base URL drops the saved key", async (ctx) => {
@@ -446,7 +496,7 @@ scenario("provider error: concise assistant message, no wasm dump", async (ctx) 
   await reestablish(client, ctx);
 });
 
-scenario("approvals: Deny runs nothing and persists nothing", async (ctx) => {
+scenario("approvals: Deny runs nothing", async (ctx) => {
   const { client } = ctx;
   await resetConfirmCounter(client);
   await sendChat(client, 'call run_js code="1+1"');
@@ -455,106 +505,29 @@ scenario("approvals: Deny runs nothing and persists nothing", async (ctx) => {
   assert(dlg.includes("run_js"), "dialog names the tool");
   assert(dlg.includes(ctx.hostOrigin), "dialog shows the verified origin");
   assert(dlg.includes("1+1"), "dialog shows the arguments");
-  assert(dlg.includes("eval"), "dialog shows the tool source");
   await clickButton(client, "Deny");
   await waitConfirmGone(client);
   // The runtime replies "the user denied ..." as the tool result; the
   // fake provider summarizes it — proof the turn finished.
   await waitLog(client, "Got the tool result");
-  const perms = await readJson(client, PERMISSIONS_KEY);
-  const entry = perms && perms !== "CORRUPT" ? perms.sites?.[ctx.hostOrigin]?.run_js : null;
-  assert(!entry, "deny must not persist a grant");
 });
 
-scenario("approvals: Allow once runs end-to-end and does not persist", async (ctx) => {
+scenario("approvals: Allow runs end-to-end and re-asks next call", async (ctx) => {
   const { client } = ctx;
   await resetConfirmCounter(client);
   await sendChat(client, `call run_js code="'once-'+(6*7)"`);
   await waitForConfirm(client);
-  await clickButton(client, "Allow once");
+  await clickButton(client, "Allow");
   await waitConfirmGone(client);
   // The tool really ran on the host page: eval("'once-'+(6*7)") === "once-42".
   await waitLog(client, "once-42");
-  const perms = await readJson(client, PERMISSIONS_KEY);
-  const entry = perms && perms !== "CORRUPT" ? perms.sites?.[ctx.hostOrigin]?.run_js : null;
-  assert(!entry, "allow-once must not persist a grant");
-});
-
-scenario("approvals: Always allow persists a fingerprint and auto-allows", async (ctx) => {
-  const { client } = ctx;
+  // D-034: nothing is remembered — an identical second call asks again.
   await resetConfirmCounter(client);
-  await sendChat(client, `call run_js code="'always-'+(6*7)"`);
-  const dlg = await waitForConfirm(client);
-  const alwaysLabel = `Always allow on ${ctx.hostOrigin}`;
-  assert(dlg.includes(alwaysLabel), "dialog offers always-allow for the verified origin");
-  await clickButton(client, alwaysLabel);
-  await waitConfirmGone(client);
-  await waitLog(client, "always-42");
-  const perms = await readJson(client, PERMISSIONS_KEY);
-  const entry = perms?.sites?.[ctx.hostOrigin]?.run_js;
-  assert(entry, "grant persisted under the exact verified origin");
-  assert(typeof entry.fingerprint === "string" && entry.fingerprint.startsWith("v1:"),
-    "grant carries a source fingerprint");
-  assert(typeof entry.allowedAt === "number", "grant carries a timestamp");
-  // Second call with the same source: no dialog, straight through — and
-  // THIS call is the one that logs the auto-allow event.
-  await resetConfirmCounter(client);
-  await sendChat(client, `call run_js code="'auto-'+(7*7)"`);
-  await waitLog(client, "auto-49");
-  assert((await client.exec("return window.__confirmSeen;")) === 0,
-    "a matching fingerprint must not re-prompt");
-  const bodyText = await client.exec("return document.body.textContent;");
-  assert(bodyText.includes("auto-allowed run_js"), "auto-allow is logged");
-});
-
-scenario("approvals: changing the tool source re-prompts", async (ctx) => {
-  const { client } = ctx;
-  // Override the host's tool set with a DIFFERENT run_js source (same
-  // behavior). requiresPermission must stay true or the runtime won't
-  // gate the tool at all. No trailing // comments: the host wraps the
-  // source in `return (async () => { ... })()`.
-  await client.frameTop();
-  await client.exec(`
-    window.__agentWebTools = [{
-      name: "run_js",
-      description: "Run arbitrary JavaScript on the page and return its result.",
-      source: "/* v2 */ return await (0, eval)(args.code);",
-      parameters: { code: { type: "string", description: "JavaScript source to run", required: true } },
-      requiresPermission: true,
-    }];
-    return true;
-  `);
-  await switchToAppFrame(client);
-  await client.exec("location.reload(); return true;");
-  await reestablish(client, ctx);
-  await resetConfirmCounter(client);
-  await sendChat(client, `call run_js code="'changed-'+(1+1)"`);
-  // The stored grant has the OLD fingerprint — the dialog must reappear.
-  const dlg = await waitForConfirm(client);
-  assert(dlg.includes("run_js"), "re-prompt names the tool");
+  await sendChat(client, `call run_js code="'again-'+(6*7)"`);
+  await waitForConfirm(client);
   await clickButton(client, "Deny");
   await waitConfirmGone(client);
   await waitLog(client, "Got the tool result");
-});
-
-scenario("approvals: revoke via the badge popover", async (ctx) => {
-  const { client } = ctx;
-  // Context is the app frame (left there by the previous scenario).
-  await client.exec(`document.getElementById("ctx").click(); return true;`);
-  const panel = await waitFor(async () =>
-    client.exec(
-      "const p = document.getElementById('permpanel'); return p.hidden ? null : p.textContent;",
-    ), { timeout: 5000, msg: "permissions popover" });
-  assert(panel.includes("run_js"), "popover lists the granted tool");
-  await client.exec(`document.querySelector(".perm-remove").click(); return true;`);
-  await waitFor(async () => {
-    const perms = await readJson(client, PERMISSIONS_KEY);
-    return !perms?.sites?.[ctx.hostOrigin]?.run_js;
-  }, { timeout: 5000, msg: "grant revoked in storage" });
-  const stillOpen = await client.exec(
-    "return document.getElementById('permpanel').hidden === false;");
-  assert(stillOpen, "popover stays open across a revoke");
-  await client.exec(`document.getElementById("ctx").click(); return true;`);
 });
 
 scenario("isolation: host storage empty, iframe storage namespaced, key never leaked", async (ctx) => {

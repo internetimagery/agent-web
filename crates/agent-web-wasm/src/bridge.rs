@@ -6,8 +6,8 @@
 //! `source` and answers `{kind:"tool:result", id, ok, result}`.
 //!
 //! Tools that `requiresPermission` first raise a `confirm` event and wait
-//! for `agent.reply(id, allow)` (D-010). Tools whose `hosts` globs do not
-//! match the page are hidden from the model entirely (D-015).
+//! for `agent.reply(id, allow)` (D-010) — per-call allow/deny, nothing is
+//! remembered (D-034).
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
@@ -47,9 +47,6 @@ pub struct ToolDef {
     pub source: String,
     #[serde(default)]
     pub parameters: HashMap<String, ToolParam>,
-    /// Hostname globs (`*.atlassian.net`); empty = all hosts.
-    #[serde(default)]
-    pub hosts: Vec<String>,
     #[serde(default)]
     pub requires_permission: bool,
     /// Seconds; default 30 applied by the page bridge.
@@ -69,35 +66,6 @@ pub fn validate_tools(tools: &[ToolDef]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Hostname glob match: `*` matches any run of characters
-/// (`*.atlassian.net`, `app.github.io`, ...). Same semantics as the
-/// bookmarklet's bridge-side check.
-pub fn host_matches(patterns: &[String], hostname: &str) -> bool {
-    patterns.is_empty() || patterns.iter().any(|p| glob_match(p, hostname))
-}
-
-fn glob_match(pattern: &str, text: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == text;
-    }
-    if !text.starts_with(parts[0]) {
-        return false;
-    }
-    let last = parts[parts.len() - 1];
-    if !text.ends_with(last) || text.len() < parts[0].len() + last.len() {
-        return false;
-    }
-    // Middle segments must appear in order, between the fixed ends.
-    let mut idx = parts[0].len();
-    let end = text.len() - last.len();
-    for mid in &parts[1..parts.len() - 1] {
-        let Some(found) = text[idx..end].find(mid) else { return false };
-        idx += found + mid.len();
-    }
-    idx <= end
 }
 
 /// Pending `confirm` answers: `agent.reply(id, allow)` resolves the wait.
@@ -298,7 +266,6 @@ mod tests {
 /// permission gates via `confirm` events.
 pub struct PageTools {
     defs: Vec<ToolDef>,
-    page_hostname: Option<String>,
     bridge: Arc<Bridge>,
     approvals: Arc<Approvals>,
     emit: Listener,
@@ -307,12 +274,11 @@ pub struct PageTools {
 impl PageTools {
     pub fn new(
         defs: Vec<ToolDef>,
-        page_hostname: Option<String>,
         bridge: Arc<Bridge>,
         approvals: Arc<Approvals>,
         emit: Listener,
     ) -> Self {
-        Self { defs, page_hostname, bridge, approvals, emit }
+        Self { defs, bridge, approvals, emit }
     }
 
     /// The model-facing JSON Schema for one tool definition.
@@ -340,14 +306,6 @@ impl ToolProvider<Session> for PageTools {
         Ok(self
             .defs
             .iter()
-            // Hosts the tool cannot run on are hidden from the model (D-015).
-            .filter(|def| {
-                match &self.page_hostname {
-                    Some(hostname) => host_matches(&def.hosts, hostname),
-                    // No page context (standalone): tools with host limits stay hidden.
-                    None => def.hosts.is_empty(),
-                }
-            })
             .map(|def| Tool::new(def.name.clone(), def.description.clone(), Arc::new(Self::schema(def))))
             .collect())
     }

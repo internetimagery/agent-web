@@ -1005,3 +1005,135 @@ idempotence) — 55/55 `cargo test` (Docker). 2 new browser scenarios
 suite fixture route that echoes Origin for credentialed CORS; skills
 index asserted on the recorded provider request's system message) —
 15/15 scenarios, 3 consecutive runs.
+
+## D-033 — Linux-like shell: `grep` builtin, ephemeral `/tmp`, filename-as-skill-title (accepted — landed 2026-12-28, amends D-027/D-032)
+
+User direction: skills should manifest like files — "the skill title is
+the filename; the agent can `cat` or `grep` the files" — plus a `/tmp`
+mount as session memory ("not stored, gone on reload, so the agent can
+store lots of scratch data"). Three changes ride on the D-027 shell.
+
+### `grep` — a VFS builtin, not brush coreutils
+
+- **Why custom**: `brush-coreutils-builtins` has NO grep feature; its
+  dispatch spawns `current_exe()` subprocesses (upstream admits this
+  doesn't work on wasm), and uutils reads the real FS, not our VFS.
+- **Implementation**: `Grep` builtin in `glue/shell.rs` over the `regex`
+  crate — 1.13.2 was already in `Cargo.lock` transitively (oi-kit-agent)
+  and in the offline cargo cache, so zero new vendoring. Flags
+  `-i -n -c -v -r/-R`, bundleable (`-in`), stdin when no paths (pipes
+  work), directories need `-r`, with several inputs every match line is
+  prefixed with its filename. Exit codes follow GNU grep: 0 = match,
+  1 = no match, 2 = error.
+- **`/tmp` visibility**: `Vfs::files_recursive` merges the ephemeral
+  tree, so `grep -r /` sees scratch files too.
+
+### `/tmp` — ephemeral session memory inside the VFS
+
+- **Shape**: `#[serde(skip)] tmp_files`/`tmp_dirs` maps *inside* `Vfs`
+  (not a separate instance): the single cwd is preserved and
+  `VfsStream`/redirection inherit the routing for free. `/tmp` is
+  implicit (always exists), `ls /` always shows it, the directory itself
+  is protected from `rm`, and caps bound it honestly:
+  `EPHEMERAL_MAX_FILES = 1024`, `EPHEMERAL_MAX_BYTES = 256 MB`.
+- **Honest bound**: "lots of scratch data" means browser/wasm RAM —
+  the 256 MB cap is a guard, not a promise. Persistence is the
+  `agent-web:vfs` blob; `serde(skip)` keeps `/tmp` out of it, so scratch
+  is gone on reload by construction (asserted in Rust and in the
+  browser suite against the live blob).
+- **Routing**: `set_cwd`/`exists`/`read`/`write`/`remove`/`mkdir`/`list`
+  all branch on `is_tmp`; `tmp_mkdir_parents` and `is_dir` helpers.
+
+### Skills: the filename IS the title (amends D-032)
+
+- `parse_frontmatter` now returns only the `description`; a legacy
+  `name:` key is ignored like any other unknown key. The index title is
+  always the `.md` filename stem, so a skill is found by the same name
+  you `cat`/`grep` it under. The seeded `/skills/web-fetch.md` drops its
+  `name:` line.
+
+### Threading: `SessionTaskSpawner` (native test parity)
+
+- brush's default spawner hands pipeline stages and substitutions to
+  tokio's *blocking pool* on native — threads where the thread-local
+  `VFS_SLOT` is unbound, so piped builtins (`cat f | grep x`) panicked
+  in tests. On wasm32 brush's own sys layer keeps everything on the
+  single runtime thread. A custom `TaskSpawner` (via
+  `Shell::builder_with_extensions::<SessionExtensions>()`) reproduces
+  the wasm behavior on every platform: native tests now exercise the
+  exact threading model production uses.
+
+**Verification**: 61/61 `cargo test` (Docker) incl. grep exit codes,
+recursive multi-file labeling, `/tmp` scratch + reload-gone, and the
+pipe regression. 54/54 `node --test` (bookmarklet invariants unchanged).
+16/16 browser scenarios incl. the new `shell: /tmp is ephemeral scratch;
+grep searches the VFS` (write→cat, `grep -r` filename prefixes, seeded
+skill grep, `ls /` shows tmp, blob carries the skill but no scratch
+content). `DEFAULT_SYSTEM_PROMPT` and `SHELL_TOOL_DESCRIPTION` updated
+to name grep, `/tmp`, and the skills workflow.
+
+## D-034 — Peel back to basics: per-call approvals, no custom-tool override, skills as a static mention (accepted — landed 2026-12-28, supersedes parts of D-015/D-030/D-032)
+
+User direction after D-033: the foundation is the agent loop + the
+brush shell/VFS + `/tmp`; everything layered on top of it that had not
+earned its place comes off. Three cuts, one rationale — a small surface
+that is fully understood beats a large surface that is mostly remembered
+by nobody.
+
+### Approvals: per-call allow/deny (slims D-030)
+
+- **What went**: always-allow grants, the source fingerprint, the
+  `agent-web:permissions` localStorage document, the revoke popover, and
+  the broker's `allowAlways`/`revokePermission`/`listPermissions`.
+  `static/permissions.js` shrinks to the one piece of D-030 that is
+  still load-bearing: `isHttpOrigin`, the exact-origin check that makes
+  the handshake's site identity verifiable (and lets the dialog name the
+  site a call would run on).
+- **What stayed**: the Rust `Approvals` oneshot map and the `confirm`
+  event flow are untouched — they were already minimal. The dialog now
+  shows tool, verified origin, description, arguments, and Allow / Deny,
+  with an explicit "nothing is remembered" note. The badge popover
+  became static trust-model copy.
+- **Why**: grants bought convenience at the cost of a fingerprint
+  scheme, a storage format, and a revoke UI — and the convenience was
+  speculative: no usage data justified it. Per-call is the honest
+  default; if grants return, they return as a new decision.
+
+### Custom JS tools: off (slims D-015)
+
+- **What went**: the `window.__agentWebTools` override in the
+  bookmarklet, the `hosts` glob field on `ToolDef` (Rust + bookmarklet +
+  the model-facing filter in `PageTools::tools`), `host_matches`/
+  `glob_match`, and `pageUrl` from the wasm `start()` options (its only
+  consumer was hosts filtering).
+- **What stayed**: the bridge protocol, `requiresPermission`, timeouts,
+  and the fixed built-in trio (`page_info`, `run_js`, `web_fetch`) —
+  the agent's only eyes and hands on the host page. The tool set is now
+  exactly `DEFAULT_TOOLS`; "custom tools" as a user-facing mechanism is
+  parked, not forbidden — a future decision can re-open it.
+
+### Skills: a static mention, not a layer (slims D-032)
+
+- **What went**: `glue/skills.rs` (frontmatter parsing, the per-turn
+  index section, the seeded `/skills/web-fetch.md`), the seed call in
+  `load_vfs`, and the per-turn system-prompt composition.
+- **What stayed**: one sentence in `DEFAULT_SYSTEM_PROMPT` — playbooks
+  *may* live in `/skills`, read them with `cat`, search with `grep -r`,
+  write with `write`. `/skills` is an ordinary VFS directory: the first
+  `write` creates it (parent dirs auto-created), and everything else
+  about it is plain shell. The filename-as-title idea (D-033) survives
+  implicitly — there is no title machinery left to be wrong.
+- **Why**: the index duplicated what `grep -r /skills` already does,
+  and the seed was the only thing making `/skills` exist. A static
+  mention tells the agent to look; the shell does the rest. A stretch
+  goal (richer skills UX) can be re-added later on top of the same
+  directory.
+
+**Verification**: 50/50 `cargo test` (Docker; the removed skills/hosts
+tests accounted for the delta from 61). 43/43 `node --test`
+(permissions suite reduced to `isHttpOrigin`). 13/13 browser scenarios —
+the skills scenario now asserts the static mention on the recorded
+system prompt (and the absence of an index), the approvals scenarios
+shrank to Deny / Allow-re-asks, and the `/tmp` scenario writes its own
+`/skills/mine.md` (one-input `grep -r` prints no filename prefix,
+GNU-style — the assertion follows suit).

@@ -64,6 +64,7 @@ dependencies = [
  "js-sys",
  "oi-kit-agent",
  "oi-kit-provider-types",
+ "regex",
  "rmcp",
  "serde",
  "serde-wasm-bindgen",
