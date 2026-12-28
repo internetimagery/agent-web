@@ -23,6 +23,14 @@
 //! (D-033), so this is user-facing attribution — what a real shell prints —
 //! not a layering leak. `read`'s `cat:` prefix is the one shared prefix:
 //! `source` and `run_js` read files through it too.
+//!
+//! `write`/`remove`/`mkdir` branch on the two stores (persistent vs `/tmp`)
+//! explicitly rather than through a unified `Store` abstraction: the stores
+//! differ in real ways (the dirty flag is persistent-only, `/tmp`'s parent
+//! check excludes the implicit `/tmp`, the limit-error wording differs), and
+//! nesting `files`/`dirs` in a struct would change the serialized layout and
+//! break existing localStorage blobs. The shared *logic* — cap arithmetic and
+//! recursive removal — lives once in `check_caps`/`remove_tree`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
@@ -79,10 +87,6 @@ impl Vfs {
     /// Whether a normalized absolute path is `/tmp` or lives under it.
     fn is_tmp(resolved: &str) -> bool {
         resolved == "/tmp" || resolved.starts_with("/tmp/")
-    }
-
-    fn tmp_total_bytes(&self) -> usize {
-        self.tmp_files.values().map(String::len).sum()
     }
 
     /// Resolve `path` against `cwd` into a clean absolute path.
@@ -174,46 +178,21 @@ impl Vfs {
         }
         let size = content.len();
         if Self::is_tmp(&resolved) {
-            let existing = self.tmp_files.get(&resolved).map(String::len).unwrap_or(0);
-            let total = self.tmp_total_bytes();
-            if !self.tmp_files.contains_key(&resolved) {
-                if self.tmp_files.len() >= EPHEMERAL_MAX_FILES {
-                    return Err(format!("write: /tmp file limit reached ({EPHEMERAL_MAX_FILES} files)"));
-                }
-                if total + size > EPHEMERAL_MAX_BYTES {
-                    return Err(format!(
-                        "write: /tmp limit reached ({} bytes total)",
-                        EPHEMERAL_MAX_BYTES
-                    ));
-                }
-            } else if total - existing + size > EPHEMERAL_MAX_BYTES {
-                return Err(format!(
-                    "write: /tmp limit reached ({} bytes total)",
-                    EPHEMERAL_MAX_BYTES
-                ));
-            }
+            check_caps(&self.tmp_files, &resolved, size, EPHEMERAL_MAX_FILES, EPHEMERAL_MAX_BYTES)
+                .map_err(|breach| match breach {
+                    CapBreach::Files => format!("write: /tmp file limit reached ({EPHEMERAL_MAX_FILES} files)"),
+                    CapBreach::Bytes => format!("write: /tmp limit reached ({EPHEMERAL_MAX_BYTES} bytes total)"),
+                })?;
             self.tmp_mkdir_parents(&resolved);
             self.tmp_files.insert(resolved, content.to_owned());
             return Ok(());
         }
-        let existing = self.files.get(&resolved).map(String::len).unwrap_or(0);
-        let total: usize = self.files.values().map(String::len).sum();
-        if !self.files.contains_key(&resolved) {
-            if self.files.len() >= MAX_FILES {
-                return Err(format!("write: file limit reached ({MAX_FILES} files)"));
+        check_caps(&self.files, &resolved, size, MAX_FILES, MAX_TOTAL_BYTES).map_err(|breach| {
+            match breach {
+                CapBreach::Files => format!("write: file limit reached ({MAX_FILES} files)"),
+                CapBreach::Bytes => format!("write: storage limit reached ({MAX_TOTAL_BYTES} bytes total)"),
             }
-            if total + size > MAX_TOTAL_BYTES {
-                return Err(format!(
-                    "write: storage limit reached ({} bytes total)",
-                    MAX_TOTAL_BYTES
-                ));
-            }
-        } else if total - existing + size > MAX_TOTAL_BYTES {
-            return Err(format!(
-                "write: storage limit reached ({} bytes total)",
-                MAX_TOTAL_BYTES
-            ));
-        }
+        })?;
         self.mkdir_parents(&resolved)?;
         self.files.insert(resolved, content.to_owned());
         self.dirty = true;
@@ -237,26 +216,7 @@ impl Vfs {
                 if !recursive {
                     return Err(format!("rm: {}: is a directory (use -r)", path));
                 }
-                let prefix = format!("{resolved}/");
-                let doomed_files: Vec<String> = self
-                    .tmp_files
-                    .keys()
-                    .filter(|f| f.starts_with(&prefix))
-                    .cloned()
-                    .collect();
-                let doomed_dirs: Vec<String> = self
-                    .tmp_dirs
-                    .iter()
-                    .filter(|d| d.starts_with(&prefix))
-                    .cloned()
-                    .collect();
-                for f in doomed_files {
-                    self.tmp_files.remove(&f);
-                }
-                for d in doomed_dirs {
-                    self.tmp_dirs.remove(&d);
-                }
-                self.tmp_dirs.remove(&resolved);
+                remove_tree(&mut self.tmp_files, &mut self.tmp_dirs, &resolved);
                 return Ok(());
             }
             return Err(format!("rm: {}: no such file or directory", path));
@@ -269,26 +229,7 @@ impl Vfs {
             if !recursive {
                 return Err(format!("rm: {}: is a directory (use -r)", path));
             }
-            let prefix = if resolved == "/" { "/".to_owned() } else { format!("{resolved}/") };
-            let doomed_files: Vec<String> = self
-                .files
-                .keys()
-                .filter(|f| f.starts_with(&prefix))
-                .cloned()
-                .collect();
-            let doomed_dirs: Vec<String> = self
-                .dirs
-                .iter()
-                .filter(|d| d.starts_with(&prefix))
-                .cloned()
-                .collect();
-            for f in doomed_files {
-                self.files.remove(&f);
-            }
-            for d in doomed_dirs {
-                self.dirs.remove(&d);
-            }
-            self.dirs.remove(&resolved);
+            remove_tree(&mut self.files, &mut self.dirs, &resolved);
             self.dirty = true;
             return Ok(());
         }
@@ -479,6 +420,60 @@ fn parent_of(path: &str) -> String {
         Some((head, _)) => head.to_owned(),
         None => "/".to_owned(),
     }
+}
+
+/// Which cap a pending write would exceed. The persistent and `/tmp` stores
+/// word their limit errors differently (storage vs scratch), so `write` maps
+/// this to the exact message at the call site — the cap *arithmetic* lives
+/// here, once, instead of duplicated per store.
+enum CapBreach {
+    Files,
+    Bytes,
+}
+
+/// Whether writing `size` bytes at `resolved` fits within `files`' file-count
+/// and total-byte caps. Overwriting an existing file only re-checks the byte
+/// cap (the file count does not grow); a new file checks both.
+fn check_caps(
+    files: &BTreeMap<String, String>,
+    resolved: &str,
+    size: usize,
+    max_files: usize,
+    max_bytes: usize,
+) -> Result<(), CapBreach> {
+    let existing = files.get(resolved).map(String::len).unwrap_or(0);
+    let total: usize = files.values().map(String::len).sum();
+    if files.contains_key(resolved) {
+        if total - existing + size > max_bytes {
+            return Err(CapBreach::Bytes);
+        }
+    } else {
+        if files.len() >= max_files {
+            return Err(CapBreach::Files);
+        }
+        if total + size > max_bytes {
+            return Err(CapBreach::Bytes);
+        }
+    }
+    Ok(())
+}
+
+/// Remove the directory `resolved` and everything under it from `files`/`dirs`.
+/// `resolved` must already be a directory present in `dirs`. The doomed keys
+/// are collected first (a `BTreeMap`/`BTreeSet` cannot be mutated while it is
+/// being iterated), then removed. Shared by `remove`'s persistent and `/tmp`
+/// branches, which are otherwise identical.
+fn remove_tree(files: &mut BTreeMap<String, String>, dirs: &mut BTreeSet<String>, resolved: &str) {
+    let prefix = format!("{resolved}/");
+    let doomed_files: Vec<String> = files.keys().filter(|f| f.starts_with(&prefix)).cloned().collect();
+    let doomed_dirs: Vec<String> = dirs.iter().filter(|d| d.starts_with(&prefix)).cloned().collect();
+    for f in doomed_files {
+        files.remove(&f);
+    }
+    for d in doomed_dirs {
+        dirs.remove(&d);
+    }
+    dirs.remove(resolved);
 }
 
 #[cfg(test)]
