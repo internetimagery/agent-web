@@ -14,8 +14,10 @@
 //! agent.reply(id, allow);       // answer a `confirm` event (tool approval)
 //! agent.history();              // -> JSON string: the conversation, lossless
 //! agent.loadHistory(json);      // restore a persisted conversation (D-025)
-//! agent.shell(command);         // -> string: run a command in the agent's
-//!                               //    in-browser shell over the VFS (D-027)
+//! agent.shell(command);         // -> Promise<string>: run a command in
+//!                               //    the agent's in-browser shell over the
+//!                               //    VFS (D-027); a promise because the
+//!                               //    shell is event-loop driven (D-035)
 //! ```
 //!
 //! Everything else (provider, session state, the state machine) is
@@ -42,7 +44,7 @@ use bridge::{Approvals, Bridge, PageTools};
 use glue::openai_provider::{OpenAiProvider, DEFAULT_BASE_URL};
 #[cfg(not(target_arch = "wasm32"))]
 use glue::provider::FakeProvider;
-use glue::shell::{ShellSession, ShellTools};
+use glue::shell::{PageAccess, ShellSession, ShellTools};
 use glue::store::{Listener, Runtime, SendSync, Session, Store, Effect};
 
 use anyhow::Result;
@@ -65,12 +67,17 @@ const DEFAULT_SYSTEM_PROMPT: &str = "You are agent-web, an assistant running in 
 user's browser. You can use the provided tools to read and act on the page. You also \
 have a `shell` tool: a small in-browser shell over a virtual filesystem that persists \
 across turns (builtins: echo, pwd, cd, ls, cat, mkdir, rm, write, grep, true, false, \
-source; `>`/`>>`/`<` redirection works over the VFS, e.g. `echo hey > file.txt`). \
+source, help, run_js; `>`/`>>`/`<` redirection works over the VFS, e.g. \
+`echo hey > file.txt`). \
 Scratch space lives in `/tmp`: it is not persisted and disappears on reload. \
 Playbooks may live in `/skills` as markdown files — read them with `cat`, search \
 them with `grep -r`, and write new ones with `write` or `cat > /skills/name.md`. \
 Use the shell to \
-take notes, stage text, and run multi-step commands. Be concise. When a tool's result \
+take notes, stage text, and run multi-step commands. The shell's `run_js` builtin \
+evaluates JavaScript on the host page (`run_js -c '1+1'`, a script file, or stdin); \
+every call asks the user first, so only use it when the page itself must act. \
+`help` lists the builtins and every builtin answers `--help`. \
+Be concise. When a tool's result \
 matters, quote the parts you relied on.";
 
 /// The system prompt as an oi-kit operation (D-013: the host may replace it).
@@ -296,17 +303,41 @@ impl Agent {
 
     /// Run one command in the agent's shell (D-027): the interactive
     /// terminal's entry point, and the same shell the `shell` tool drives.
-    /// Returns stdout, then stderr, then `[exit N]` when non-zero.
-    pub fn shell(&self, command: &str) -> Result<String, JsValue> {
-        self.shell_inner(command).map_err(|e| JsValue::from_str(&e.to_string()))
+    /// The returned promise resolves with stdout, then stderr, then
+    /// `[exit N]` when non-zero — a promise because the shell is
+    /// event-loop driven (D-035): a command may wait on the user (the
+    /// `run_js` builtin's approval dialog) and must not block the thread.
+    pub fn shell(&self, command: &str) -> js_sys::Promise {
+        js_sys::Promise::new(&mut move |resolve, reject| {
+            let inner = self.inner.clone();
+            let command = command.to_owned();
+            let finish = move |result: Result<String, anyhow::Error>| match result {
+                Ok(text) => {
+                    let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str(&text));
+                }
+                Err(error) => {
+                    let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error.to_string()));
+                }
+            };
+            #[cfg(target_arch = "wasm32")]
+            wasm_bindgen_futures::spawn_local(async move {
+                let output = inner.shell.run(&command).await.map_err(anyhow::Error::msg)?;
+                finish(Ok(output.format()));
+            });
+            // Host target (cargo check / tests): no browser event loop, so
+            // the command is driven inline on the session's runtime.
+            #[cfg(not(target_arch = "wasm32"))]
+            finish(inner.shell.run_blocking(&command).map(|out| out.format()).map_err(anyhow::Error::msg));
+        })
     }
 }
 
 impl Agent {
     /// The shell path without the wasm-bindgen error type, so host tests
     /// (no JS runtime) can drive it.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn shell_inner(&self, command: &str) -> Result<String> {
-        let output = self.inner.shell.run(command).map_err(anyhow::Error::msg)?;
+        let output = self.inner.shell.run_blocking(command).map_err(anyhow::Error::msg)?;
         Ok(output.format())
     }
     /// The load path without the wasm-bindgen error type, so host tests
@@ -381,6 +412,7 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
 
     let bridge = Arc::new(Bridge::new());
     bridge::install_listener(bridge.clone());
+    let approvals = Arc::new(Approvals::new());
 
     // P2a: wasm builds talk OpenAI-wire to `config.baseUrl` (default: the
     // fake provider, D-022 — settings UI deferred, D-023). Host builds keep
@@ -399,6 +431,17 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
     #[cfg(not(target_arch = "wasm32"))]
     let provider: Arc<dyn Provider> = Arc::new(FakeProvider::new());
 
+    let shell = Arc::new(ShellSession::new().map_err(|e| JsValue::from_str(&e))?);
+    // D-036: the shell's `run_js` builtin asks permission through the same
+    // approvals, dispatches through the same bridge, and raises its
+    // `confirm` on the same listener as the page tools — one trust model
+    // for every way code can reach the page.
+    shell.set_page_access(PageAccess {
+        bridge: bridge.clone(),
+        approvals: approvals.clone(),
+        emit: listener.clone(),
+    });
+
     Ok(Agent {
         inner: Arc::new(Inner {
             store: Arc::new(Store::new(listener)),
@@ -407,9 +450,9 @@ pub fn start(options: JsValue) -> Result<Agent, JsValue> {
                 .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_owned()),
             tools,
             bridge,
-            approvals: Arc::new(Approvals::new()),
+            approvals,
             model: model_config(&config),
-            shell: Arc::new(ShellSession::new().map_err(|e| JsValue::from_str(&e))?),
+            shell,
             busy: Mutex::new(false),
             cancel: Mutex::new(None),
         }),
