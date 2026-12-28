@@ -1137,3 +1137,87 @@ system prompt (and the absence of an index), the approvals scenarios
 shrank to Deny / Allow-re-asks, and the `/tmp` scenario writes its own
 `/skills/mine.md` (one-input `grep -r` prints no filename prefix,
 GNU-style — the assertion follows suit).
+
+## D-035 — Event-loop shell: async run() core, RunGuard cleanup, cfg-gated task spawner (accepted — landed 2026-12-28, b56a73d, amends D-027/D-028)
+
+D-028's synchronous shell — `block_on` inside a wasm call — was a
+pragmatic wasm-compat choice, not an intended ideal. It parks the
+calling thread for the whole command, which is fine for `cat`/`ls` but
+fatal the moment a command has to wait on the user: a `run_js` approval
+dialog would park the thread, the browser event loop never runs, the
+click never arrives, deadlock. D-036's `run_js` builtin made that moment
+arrive, so the execution model changed.
+
+### Decision
+
+- `ShellSession::run` is `async` on both platforms. Native keeps a sync
+  wrapper (`run_blocking` = `rt.block_on(run(...))`) for tests; wasm
+  awaits `run` from event-loop tasks, and `Agent::shell` returns a
+  `js_sys::Promise` (same pattern as `send`), so the JS broker needs no
+  change.
+- `SessionTaskSpawner` is cfg-gated. brush-core spawns tasks for
+  pipelines, command substitution, and subshells; wasm hands them to
+  `wasm_bindgen_futures::spawn_local` (the browser event loop drives
+  them) and bridges results back through a tokio oneshot —
+  `TaskHandle::from_future` requires `Send + Sync`, which the oneshot
+  receiver satisfies. Native keeps `tokio::spawn`. brush's `TaskSpawner`
+  docs explicitly endorse the host-driven-spawner pattern.
+- A `RunGuard` whose `Drop` clears the busy flag, unbinds the VFS slot,
+  and saves the VFS. Unlike `block_on`, an async future can be dropped
+  mid-await (cancellation), so cleanup has to live in `Drop`, not after
+  the call.
+- `ShellSession::new` on wasm builds a short-lived current-thread tokio
+  runtime solely to drive `builder.build().await` (which never spawns
+  through the spawner), then drops it; native keeps the runtime for
+  `run_blocking`.
+
+### Consequences
+
+- Approvals — and any future user-in-the-loop command — work without
+  deadlock: every `.await` yields to the browser event loop.
+- Canceling mid-command is safe: the guard cleans up on drop. Known edge
+  (documented, accepted for MVP): tasks orphaned by a cancel can panic
+  on the cleared VFS slot.
+- The busy flag still rejects nesting; one shell per thread remains the
+  invariant the thread-local slots rely on.
+
+**Verification**: 57/57 `cargo test` (Docker), including the approval
+flow, the help system, and cancellation cleanup.
+
+## D-036 — `run_js` builtin: per-call approval, Unix-style args; `--help`/`help` for every builtin (accepted — landed 2026-12-28, b56a73d)
+
+The page tools (`page_info`, `run_js`, `web_fetch`) were reachable only
+as agent tools; the shell could not reach the page. The user wanted
+`run_js` as a shell builtin with node/python-style semantics. The two
+landed together because the builtin needs D-035's event loop (it waits
+on an approval) and the help system makes its Unix-style args
+discoverable.
+
+### `run_js`: a shell builtin, not just an agent tool
+
+- Unix-style args: `run_js -c '<code>'` for a snippet, `run_js <file>`
+  reads from the VFS, `run_js` with no args reads stdin (pipe, heredoc,
+  redirect); `--help`/`-h` for usage.
+- Per-call approval (D-034): the builtin emits the same `confirm` event
+  and waits on the same `Approvals` oneshot map as page tools — nothing
+  remembered; a denied or failed call lands on stderr with a non-zero
+  exit.
+- Page access reaches the builtin through a thread-local `PAGE_SLOT`
+  (`Bridge` + `Approvals` + the emit listener): brush builds builtins
+  with const `Registration::of` and keeps `BuiltinStates` private, so a
+  slot bound for the duration of a command is the only seam — the same
+  pattern the VFS already uses.
+- Dispatch goes through `Bridge::call_tool("run_js", ...)`, exactly like
+  the agent-tool path; the result lands on stdout, failures on stderr.
+
+### Help: one usage table, three surfaces
+
+- A static `BUILTIN_USAGE` table feeds brush's `Registration::content`,
+  the `help` builtin (list-all or one), and `--help`/`-h` (brush's
+  `UsageError::help` → stdout, exit 2). The three surfaces cannot drift
+  apart because they read one table.
+- `help` with no args lists every builtin with its one-line usage.
+
+**Verification**: 57/57 `cargo test` (Docker), including the approval
+flow (allow / deny / usage-errors), file/stdin code gathering, help
+output, and cancellation cleanup.

@@ -4,7 +4,7 @@ resolver = "2"
 
 # Locally patched brush-core (D-028): upstream 0.6.0 panics on
 # wasm32-unknown-unknown because std::time is unimplemented there.
-# See vendor/brush-core/PATCH.md for the four-site patch and refresh
+# See vendor/brush-core/PATCH.md for the five-site patch and refresh
 # procedure. Native builds are unaffected (patches are cfg-gated).
 [patch.crates-io]
 brush-core = { path = "vendor/brush-core" }

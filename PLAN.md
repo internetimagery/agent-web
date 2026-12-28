@@ -248,16 +248,27 @@ Adds the confirmation flow:
 Everything else from v0 stands (`turn_started`, `delta`, `message`,
 `tool_call`, `tool_result`, `usage`, `turn_done`, `turn_error`).
 
-### 2.5 Crate layout
+### 2.5 Crate layout (current as of D-036)
 ```
 crates/agent-web-wasm/src/
-├── lib.rs        # the 4-member API, nothing else exported
-├── events.rs     # typed event enum — single source of truth for D-003
-├── settings.rs   # settings schema + localStorage load/save
-├── glue/         # session store, machine driver (oi-kit wiring)
-├── provider/     # provider adapter (P2)
-└── tools/        # page tools over the postMessage bridge (P4)
+├── lib.rs               # wasm API surface (start + Agent: send/stop/
+│                        # reply/history/loadHistory/shell) + oi-kit driver
+├── bridge.rs            # postMessage bridge: Approvals, Bridge, PageTools
+└── glue/                # host world; cfg-gated per target (glue/mod.rs)
+    ├── shell.rs         # ShellSession, task spawner, builtins, ShellTools
+    ├── vfs.rs           # in-memory VFS + localStorage persistence
+    ├── store.rs         # conversation store behind oi-kit's session trio
+    ├── auth.rs          # provider API key → Authorization header (wasm+test)
+    ├── fetch_error.rs   # fetch rejection → user-facing text (wasm+test)
+    ├── openai_provider.rs # HTTP provider (wasm only)
+    ├── provider.rs      # scripted fake behind oi-kit's Provider trait (host)
+    └── fake.rs          # scripted model: OpenAI-shaped in, OpenAI-shaped out (host)
 ```
+
+(The original sketch's `events.rs`, `settings.rs`, and `tools/` never
+materialized as separate modules: events flow as JSON values over the
+bridge, settings are owned by the UI (D-031), and the page tools live in
+`bridge.rs` + the bookmarklet's `DEFAULT_TOOLS`.)
 
 ### 2.6 Future: oi-kit crate integration (noted, not scheduled)
 - **Compaction** via `oi-kit-context-management`: `summarize` (one
