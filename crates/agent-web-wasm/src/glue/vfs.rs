@@ -17,6 +17,12 @@
 //! under it lives in separate in-memory stores that are skipped by
 //! serialization — never persisted, always gone on reload — with their own
 //! (much larger) caps. `/tmp` itself always exists, like on Linux.
+//!
+//! Error strings are prefixed with the command that surfaced them (`cat:`,
+//! `rm:`, `ls:`, `grep:`, ...). The VFS exists solely to serve the shell
+//! (D-033), so this is user-facing attribution — what a real shell prints —
+//! not a layering leak. `read`'s `cat:` prefix is the one shared prefix:
+//! `source` and `run_js` read files through it too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};

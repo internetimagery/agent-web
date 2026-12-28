@@ -121,6 +121,13 @@ impl Store {
     /// newtype over `Vec<Message>`, so this is lossless (tool requests,
     /// responses and metadata included). The JS layer persists it and
     /// feeds it back through `Store::reset` (via `Agent::loadHistory`).
+    ///
+    /// `Message` is plain data, so serialization cannot fail; the `[]`
+    /// fallback exists only to keep this infallible for callers. Unlike
+    /// the VFS — whose empty blob is harmless scratch state — this one is
+    /// destructive: the host would persist `[]` over the user's saved
+    /// conversation. Revisit this line before adding any field that can
+    /// fail to serialize, or propagate the error instead.
     pub fn conversation_json(&self) -> Value {
         serde_json::to_value(&*self.conversation.lock().unwrap())
             .unwrap_or_else(|_| Value::Array(Vec::new()))

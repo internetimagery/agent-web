@@ -20,6 +20,8 @@
 // caller explicitly asks to remove it (`removeKey: true`). Changing the
 // base URL never forwards an old key to the new endpoint.
 
+import { storageAdapter } from "./store.js";
+
 export const SETTINGS_KEY = "agent-web:settings";
 export const SETTINGS_VERSION = 1;
 
@@ -227,19 +229,6 @@ export function buildWasmConfig(input) {
     if (key.length > 0 && key.length <= MAX_API_KEY_LENGTH) out.apiKey = key;
   }
   return out;
-}
-
-function storageAdapter(storage) {
-  if (!storage) return null;
-  if (typeof storage.getItem === "function") return storage;
-  if (storage instanceof Map) {
-    return {
-      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
-      setItem: (k, v) => storage.set(k, String(v)),
-      removeItem: (k) => storage.delete(k),
-    };
-  }
-  return null;
 }
 
 function defaultStorage() {
