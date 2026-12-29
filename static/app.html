@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>agent-web — agent</title>
+<title>agent-web</title>
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
@@ -19,7 +19,6 @@
     display: flex; gap: 10px; align-items: center;
   }
   header .spacer { flex: 1; }
-  header button.icon { padding: 4px 10px; font-size: 15px; line-height: 1; }
   /* Context badge: tells you at a glance whether this is the standalone
      test page or the agent running on a website via the bookmarklet. */
   #ctx {
@@ -35,28 +34,59 @@
   #status.busy { background: #f59e0b; animation: pulse 1s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: .35; } }
 
-  /* Conversation switcher (D-025): dropdown under the ☰ button. */
-  #convpanel {
-    position: absolute; top: 44px; left: 8px; z-index: 10; width: 300px; max-height: 60vh;
-    overflow-y: auto; border: 1px solid rgba(128,128,128,.4); border-radius: 10px;
-    background: Canvas; box-shadow: 0 6px 24px rgba(0,0,0,.25); padding: 4px;
+  /* Tab bar (D-037): agent / shell / settings across the top. */
+  #tabs {
+    display: flex; gap: 2px; padding: 0 8px;
+    border-bottom: 1px solid rgba(128,128,128,.3);
   }
-  .conv-item {
+  #tabs button {
+    background: none; color: inherit; border: 0;
+    border-bottom: 2px solid transparent; border-radius: 0;
+    padding: 8px 14px; font-weight: 500;
+  }
+  #tabs button:hover { background: rgba(128,128,128,.12); }
+  #tabs button[aria-selected="true"] { border-bottom-color: #2563eb; }
+
+  /* Page layout (D-037): every tab is a sidebar + main panel. */
+  #content { flex: 1; min-height: 0; display: flex; }
+  .page { flex: 1; min-width: 0; min-height: 0; display: flex; }
+  .page[hidden] { display: none; }
+  .side {
+    width: 220px; flex: 0 0 220px; min-height: 0;
+    display: flex; flex-direction: column;
+    border-right: 1px solid rgba(128,128,128,.3);
+  }
+  .side-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 8px 10px; border-bottom: 1px solid rgba(128,128,128,.2);
+    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em;
+    opacity: .75;
+  }
+  .side-head button { padding: 2px 9px; font-size: 14px; line-height: 1.2; }
+  .side-list { flex: 1; overflow-y: auto; padding: 6px; }
+  .page-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  @media (max-width: 560px) {
+    .side { width: 150px; flex-basis: 150px; }
+  }
+
+  /* Sidebar list items — shared by the chat list and the shell session
+     list: title, optional busy dot / timestamp, delete button. */
+  .item {
     display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px;
-    cursor: pointer; font-weight: 400;
+    cursor: pointer;
   }
-  .conv-item:hover { background: rgba(128,128,128,.15); }
-  .conv-item.active { background: rgba(37,99,235,.15); }
-  .conv-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .conv-dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(128,128,128,.4); flex: 0 0 7px; }
-  .conv-dot.busy { background: #f59e0b; }
-  .conv-time { font-size: 11px; opacity: .55; flex: 0 0 auto; }
-  .conv-del {
+  .item:hover { background: rgba(128,128,128,.15); }
+  .item.active { background: rgba(37,99,235,.15); }
+  .item-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item-dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(128,128,128,.4); flex: 0 0 7px; }
+  .item-dot.busy { background: #f59e0b; }
+  .item-time { font-size: 11px; opacity: .55; flex: 0 0 auto; }
+  .item-del {
     border: 0; background: none; color: inherit; opacity: .5; cursor: pointer;
     font-size: 14px; padding: 0 4px; border-radius: 4px;
   }
-  .conv-del:hover { opacity: 1; background: rgba(128,128,128,.2); }
-  .conv-empty { padding: 10px; opacity: .5; font-size: 12px; text-align: center; }
+  .item-del:hover { opacity: 1; background: rgba(128,128,128,.2); }
+  .item-empty { padding: 10px; opacity: .5; font-size: 12px; text-align: center; }
 
   /* Site popover (D-030 identity): opened from the site badge. */
   #permpanel {
@@ -71,15 +101,19 @@
   .perm-head { font-weight: 600; margin-bottom: 6px; word-break: break-all; }
   .perm-empty { opacity: .6; font-size: 12px; padding: 2px 0; }
 
-  /* Provider settings view (D-031): overlay inside the same panel so the
-     active conversation, log, and terminal state stay untouched. */
-  #settingsview {
-    position: absolute; top: 44px; left: 0; right: 0; bottom: 0; z-index: 15;
-    overflow-y: auto; padding: 12px; background: Canvas; color: CanvasText;
+  /* Settings tab (D-031 Settings-lite, D-037 layout): category sidebar +
+     provider form / about panel. Settings are read from and written to
+     iframe-origin localStorage; a saved key is never rendered back. */
+  .cat-item {
+    display: block; width: 100%; text-align: left; font: inherit;
+    background: none; color: inherit; border: 0; border-radius: 8px;
+    padding: 7px 10px; cursor: pointer;
   }
-  #settingsview[hidden] { display: none; }
+  .cat-item:hover { background: rgba(128,128,128,.15); }
+  .cat-item[aria-current="true"] { background: rgba(37,99,235,.15); }
+  .settings-body { flex: 1; overflow-y: auto; padding: 12px; }
   #settingsform { display: block; padding: 0; border-top: 0; }
-  #settingsview h2 { margin: 0 0 6px; font-size: 14px; }
+  .settings-body h2 { margin: 0 0 6px; font-size: 14px; }
   .set-note { font-size: 11px; opacity: .72; margin: 0 0 10px; }
   .set-field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; }
   .set-field label { font-size: 12px; font-weight: 600; }
@@ -98,7 +132,9 @@
   .set-message.ok { color: #15803d; }
   .set-message.error { color: #dc2626; }
   .set-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  #aboutpanel p { margin: 0 0 10px; max-width: 62ch; }
 
+  /* Chat log + message bubbles (agent tab). */
   #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
   .empty { margin: auto; text-align: center; opacity: .5; font-size: 13px; }
   .msg { max-width: 85%; padding: 6px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
@@ -148,102 +184,151 @@
   button { padding: 8px 14px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; cursor: pointer; }
   button.secondary { background: rgba(128,128,128,.25); color: inherit; }
 
-  /* Terminal pane (D-027): a window into the agent's world — the brush
-     shell and its VFS, shared with the agent's `shell` tool. Toggleable;
-     the transcript is session-only (the VFS itself persists). */
-  #term {
-    height: 240px; flex: 0 0 auto; display: flex; flex-direction: column;
-    border-top: 1px solid rgba(128,128,128,.3); background: rgba(128,128,128,.08);
-  }
-  #term[hidden] { display: none; }
-  #termout {
+  /* Console (D-027 + D-037): one shell system for humans and agents —
+     one brush session, one VFS — and many independent console views.
+     Each view keeps its own scrollback; the shell state (cwd, files) is
+     shared with the agent. Transcripts are session-only; the VFS
+     persists in localStorage. */
+  #shellviews {
     flex: 1; overflow-y: auto; padding: 8px 12px;
     font-family: ui-monospace, monospace; font-size: 12px;
-    white-space: pre-wrap; word-break: break-word;
   }
+  .shellview { white-space: pre-wrap; word-break: break-word; }
+  .shellview[hidden] { display: none; }
+  .shell-empty { opacity: .5; font-style: italic; }
   .term-cmd { opacity: .65; }
   .term-err { color: #dc2626; }
   .term-hint { opacity: .5; font-style: italic; }
-  #termform { display: flex; gap: 8px; align-items: center; padding: 6px 12px;
-              border-top: 1px solid rgba(128,128,128,.2); }
+  #shellform { padding: 6px 12px; }
   .term-prompt { font-family: ui-monospace, monospace; opacity: .6; }
-  #terminput {
+  #shellinput {
     flex: 1; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(128,128,128,.4);
     background: transparent; color: inherit; font-family: ui-monospace, monospace; font-size: 12px;
   }
+  #shellinput:disabled { opacity: .5; }
 </style>
 </head>
 <body>
 <header>
-  <button id="convs" class="secondary icon" title="conversations">☰</button>
-  <button id="newconv" class="secondary icon" title="new conversation">+</button>
   <span>agent-web</span>
   <button id="ctx" type="button" aria-haspopup="dialog" aria-controls="permpanel" aria-expanded="false"></button>
   <span class="spacer"></span>
   <span id="status" title="idle"></span>
   <button id="stop" class="secondary" title="cancel the running turn">stop</button>
-  <button id="term-toggle" class="secondary icon" title="toggle the agent's shell terminal">&gt;_</button>
-  <button id="settings-toggle" class="secondary icon" title="settings" aria-label="Settings" aria-controls="settingsview" aria-expanded="false">⚙</button>
 </header>
-<div id="convpanel" hidden></div>
+<nav id="tabs" role="tablist" aria-label="Sections">
+  <button id="tab-agent" type="button" role="tab" data-tab="agent" aria-selected="true" aria-controls="page-agent">agent</button>
+  <button id="tab-shell" type="button" role="tab" data-tab="shell" aria-selected="false" aria-controls="page-shell" tabindex="-1">shell</button>
+  <button id="tab-settings" type="button" role="tab" data-tab="settings" aria-selected="false" aria-controls="page-settings" tabindex="-1">settings</button>
+</nav>
 <div id="permpanel" role="dialog" aria-label="Site" hidden tabindex="-1"></div>
-<section id="settingsview" hidden aria-label="Provider settings">
-  <form id="settingsform" novalidate>
-    <h2>Provider settings</h2>
-    <p class="set-note">Stored in this panel’s origin only. Settings apply on the next panel start or reload; the active conversation is kept.</p>
-    <div class="set-field">
-      <label for="set-preset">Preset</label>
-      <select id="set-preset"></select>
+
+<main id="content">
+  <section id="page-agent" class="page" role="tabpanel" aria-labelledby="tab-agent">
+    <aside class="side" aria-label="Conversations">
+      <div class="side-head">
+        <span>chats</span>
+        <button id="newconv" type="button" class="secondary" title="new conversation" aria-label="New conversation">+</button>
+      </div>
+      <div id="convlist" class="side-list"></div>
+    </aside>
+    <div class="page-main">
+      <div id="log"><div class="empty" id="empty">Ask something about this page —<br>e.g. “summarise what is on this page”.</div></div>
+      <form id="chat">
+        <input id="input" type="text" placeholder="say something…" autocomplete="off">
+        <button type="submit">send</button>
+      </form>
     </div>
-    <p id="set-preset-note" class="set-note"></p>
-    <div class="set-field">
-      <label for="set-baseurl">Base URL</label>
-      <input id="set-baseurl" type="url" placeholder="http://127.0.0.1:8790/v1" autocomplete="off" spellcheck="false" required>
+  </section>
+
+  <section id="page-shell" class="page" role="tabpanel" aria-labelledby="tab-shell" hidden>
+    <aside class="side" aria-label="Shell sessions">
+      <div class="side-head">
+        <span>sessions</span>
+        <button id="newsession" type="button" class="secondary" title="new console" aria-label="New console">+</button>
+      </div>
+      <div id="sesslist" class="side-list"></div>
+    </aside>
+    <div class="page-main">
+      <div id="shellviews"><div id="shell-empty" class="shell-empty" hidden>no console open — press + to open one.</div></div>
+      <form id="shellform">
+        <span class="term-prompt">$</span>
+        <input id="shellinput" type="text" placeholder="command…" autocomplete="off" spellcheck="false">
+      </form>
     </div>
-    <div class="set-field">
-      <label for="set-model">Model</label>
-      <input id="set-model" type="text" placeholder="fake-model" autocomplete="off" spellcheck="false" required>
+  </section>
+
+  <section id="page-settings" class="page" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <aside class="side" aria-label="Settings categories">
+      <div class="side-head"><span>settings</span></div>
+      <div class="side-list">
+        <button type="button" class="cat-item" data-cat="provider" aria-current="true">provider</button>
+        <button type="button" class="cat-item" data-cat="about">about</button>
+      </div>
+    </aside>
+    <div class="page-main">
+      <div class="settings-body">
+        <form id="settingsform" novalidate>
+          <h2>Provider settings</h2>
+          <p class="set-note">Stored in this panel’s origin only. Settings apply on the next panel start or reload; the active conversation is kept.</p>
+          <div class="set-field">
+            <label for="set-preset">Preset</label>
+            <select id="set-preset"></select>
+          </div>
+          <p id="set-preset-note" class="set-note"></p>
+          <div class="set-field">
+            <label for="set-baseurl">Base URL</label>
+            <input id="set-baseurl" type="url" placeholder="http://127.0.0.1:8790/v1" autocomplete="off" spellcheck="false" required>
+          </div>
+          <div class="set-field">
+            <label for="set-model">Model</label>
+            <input id="set-model" type="text" placeholder="fake-model" autocomplete="off" spellcheck="false" required>
+          </div>
+          <div class="set-field">
+            <label for="set-apikey">API key</label>
+            <input id="set-apikey" type="password" placeholder="optional API key" autocomplete="off" spellcheck="false" aria-describedby="set-keystate">
+            <div id="set-keystate" class="set-keystate" role="status" aria-live="polite"></div>
+          </div>
+          <label class="set-check" id="set-removekey-row" hidden>
+            <input id="set-removekey" type="checkbox">
+            <span>Remove saved key</span>
+          </label>
+          <div id="set-message" class="set-message" role="alert" aria-live="polite"></div>
+          <div class="set-actions">
+            <button type="submit">Save</button>
+            <button type="button" id="set-reload" class="secondary" hidden>Reload panel</button>
+          </div>
+        </form>
+        <div id="aboutpanel" hidden>
+          <h2>About</h2>
+          <p>agent-web runs an AI agent entirely in your browser: a wasm agent
+          loop, a brush shell, and a virtual filesystem — no server, no account.</p>
+          <p>Conversations, files, and settings live in this browser’s
+          localStorage, scoped to the panel’s origin. The only network traffic
+          is what you configure: requests to your provider, and page tools
+          acting on the site the bookmarklet was clicked on.</p>
+          <p>The agent and the shell tab share one filesystem: files written by
+          one are visible to the other. Console sessions are independent views
+          onto that shared system — like separate terminal windows on one
+          machine.</p>
+          <p>Page tools that touch the site (fetch, run script) ask for your
+          approval on every call — nothing is remembered between calls.</p>
+        </div>
+      </div>
     </div>
-    <div class="set-field">
-      <label for="set-apikey">API key</label>
-      <input id="set-apikey" type="password" placeholder="optional API key" autocomplete="off" spellcheck="false" aria-describedby="set-keystate">
-      <div id="set-keystate" class="set-keystate" role="status" aria-live="polite"></div>
-    </div>
-    <label class="set-check" id="set-removekey-row" hidden>
-      <input id="set-removekey" type="checkbox">
-      <span>Remove saved key</span>
-    </label>
-    <div id="set-message" class="set-message" role="alert" aria-live="polite"></div>
-    <div class="set-actions">
-      <button type="submit">Save</button>
-      <button type="button" id="set-cancel" class="secondary">Cancel</button>
-      <button type="button" id="set-reload" class="secondary" hidden>Reload panel</button>
-    </div>
-  </form>
-</section>
-<div id="log"><div class="empty" id="empty">Ask something about this page —<br>e.g. “summarise what is on this page”.</div></div>
-<div id="term" hidden>
-  <div id="termout"><div class="term-hint">the agent's shell — same world the agent sees. Try: ls · pwd · write notes.txt hello · cat notes.txt</div></div>
-  <form id="termform">
-    <span class="term-prompt">$</span>
-    <input id="terminput" type="text" placeholder="command…" autocomplete="off" spellcheck="false">
-  </form>
-</div>
-<form id="chat">
-  <input id="input" type="text" placeholder="say something…" autocomplete="off">
-  <button type="submit">send</button>
-</form>
+  </section>
+</main>
 
 <script type="module">
 import { start } from "./agent-web.js";
-import { groupByOrigin } from "./store.js";
+import { groupByOrigin, newId } from "./store.js";
 import { Settings, PRESETS, getPreset, buildWasmConfig, normalizeBaseUrl } from "./settings.js";
 
 const log = document.getElementById("log");
 const input = document.getElementById("input");
 const ctx = document.getElementById("ctx");
 const status = document.getElementById("status");
-const convPanel = document.getElementById("convpanel");
+const convList = document.getElementById("convlist");
 const permPanel = document.getElementById("permpanel");
 const settings = new Settings();
 let broker = null;
@@ -334,180 +419,34 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// --- provider settings view (D-031 Settings-lite) ----------------------
-// Same panel, overlaid so the active conversation/log/terminal state is
-// untouched. Settings are read from and written to iframe-origin
-// localStorage; a saved key is never rendered back into the form.
-const settingsToggle = document.getElementById("settings-toggle");
-const settingsView = document.getElementById("settingsview");
-const settingsForm = document.getElementById("settingsform");
-const setPreset = document.getElementById("set-preset");
-const setPresetNote = document.getElementById("set-preset-note");
-const setBaseUrl = document.getElementById("set-baseurl");
-const setModel = document.getElementById("set-model");
-const setApiKey = document.getElementById("set-apikey");
-const setKeyState = document.getElementById("set-keystate");
-const setRemoveKeyRow = document.getElementById("set-removekey-row");
-const setRemoveKey = document.getElementById("set-removekey");
-const setMessage = document.getElementById("set-message");
-const setCancel = document.getElementById("set-cancel");
-const setReload = document.getElementById("set-reload");
-let settingsSnapshot = null;
-
-for (const preset of PRESETS) {
-  const opt = document.createElement("option");
-  opt.value = preset.id;
-  opt.textContent = preset.label;
-  setPreset.appendChild(opt);
-}
-
-function syncPresetUi({ fillFields }) {
-  const preset = getPreset(setPreset.value) || getPreset("fake");
-  if (fillFields) {
-    setBaseUrl.value = preset.baseUrl;
-    setModel.value = preset.model;
+// --- tabs (D-037) ---------------------------------------------------------
+// Three sections across the top; each is a sidebar + main panel. Everything
+// that matters (the conversation, the shell consoles) lives in the modules
+// below, so switching tabs never loses state — pages are only hidden.
+const tabButtons = [...document.querySelectorAll("#tabs [role=tab]")];
+function selectTab(name) {
+  for (const btn of tabButtons) {
+    const on = btn.dataset.tab === name;
+    btn.setAttribute("aria-selected", String(on));
+    btn.tabIndex = on ? 0 : -1;
+    document.getElementById("page-" + btn.dataset.tab).hidden = !on;
   }
-  setPresetNote.textContent = preset.note;
-  setBaseUrl.placeholder = preset.baseUrl || "http(s)://host:port/v1";
-  setModel.placeholder = preset.model || "model name";
+  if (name === "settings") refreshSettingsForm();
+  if (name === "shell" && shellActive) shellInput.focus();
+  if (name === "agent") input.focus();
 }
-
-function canonicalEndpoint(value) {
-  const normalized = normalizeBaseUrl(value);
-  if (!normalized) return null;
-  try {
-    return new URL(normalized).href.replace(/\/+$/, "");
-  } catch {
-    return null;
-  }
+for (const btn of tabButtons) {
+  btn.addEventListener("click", () => selectTab(btn.dataset.tab));
 }
-
-function updateKeyState() {
-  const hasKey = !!(settingsSnapshot && settingsSnapshot.hasSavedKey);
-  setRemoveKeyRow.hidden = !hasKey;
-  if (!hasKey) {
-    setRemoveKey.checked = false;
-    setApiKey.disabled = false;
-    setApiKey.placeholder = "optional API key";
-    setKeyState.textContent = "No saved key for this panel origin.";
-    return;
-  }
-  if (setRemoveKey.checked) {
-    setApiKey.value = "";
-    setApiKey.disabled = true;
-    setApiKey.placeholder = "saved key will be removed";
-    setKeyState.textContent = "Saved key will be removed when you save.";
-    return;
-  }
-  setApiKey.disabled = false;
-  const savedEndpoint = canonicalEndpoint(settingsSnapshot.baseUrl);
-  const currentEndpoint = canonicalEndpoint(setBaseUrl.value);
-  const same = savedEndpoint !== null && savedEndpoint === currentEndpoint;
-  setApiKey.placeholder = same ? "saved key — leave blank to keep" : "enter a key for this endpoint";
-  setKeyState.textContent = same
-    ? "Saved key present for this base URL. Leave blank to keep it, or check Remove saved key to delete it."
-    : "Saved key belongs to a different base URL. Saving now will remove it — restore the old base URL to keep it, or enter a new key.";
-}
-
-function openSettings() {
-  closePermissions();
-  convPanel.hidden = true;
-  settingsSnapshot = settings.summary();
-  setPreset.value = settingsSnapshot.providerId;
-  syncPresetUi({ fillFields: false });
-  setBaseUrl.value = settingsSnapshot.baseUrl;
-  setModel.value = settingsSnapshot.model;
-  // Never render the stored key back; blank input keeps it on save.
-  setApiKey.value = "";
-  setApiKey.disabled = false;
-  setRemoveKey.checked = false;
-  setMessage.textContent = "";
-  setMessage.className = "set-message";
-  setReload.hidden = true;
-  updateKeyState();
-  settingsView.hidden = false;
-  settingsToggle.setAttribute("aria-expanded", "true");
-  setPreset.focus();
-}
-
-function closeSettings() {
-  if (settingsView.hidden) return;
-  setApiKey.value = "";
-  setApiKey.disabled = false;
-  settingsView.hidden = true;
-  settingsToggle.setAttribute("aria-expanded", "false");
-  settingsToggle.focus();
-}
-
-settingsToggle.addEventListener("click", () => {
-  if (settingsView.hidden) openSettings();
-  else closeSettings();
-});
-
-setPreset.addEventListener("change", () => {
-  syncPresetUi({ fillFields: true });
-  setRemoveKey.checked = false;
-  setApiKey.value = "";
-  setApiKey.disabled = false;
-  setMessage.textContent = "";
-  setMessage.className = "set-message";
-  updateKeyState();
-});
-
-setBaseUrl.addEventListener("input", updateKeyState);
-
-setRemoveKey.addEventListener("change", () => {
-  updateKeyState();
-  setMessage.textContent = "";
-  setMessage.className = "set-message";
-});
-
-settingsForm.addEventListener("submit", (e) => {
+// Roving focus: left/right arrows move between tabs (and select them).
+document.getElementById("tabs").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const i = tabButtons.indexOf(document.activeElement);
+  if (i < 0) return;
+  const next = tabButtons[(i + (e.key === "ArrowRight" ? 1 : tabButtons.length - 1)) % tabButtons.length];
+  next.focus();
+  selectTab(next.dataset.tab);
   e.preventDefault();
-  const result = settings.save({
-    providerId: setPreset.value,
-    baseUrl: setBaseUrl.value,
-    model: setModel.value,
-    apiKey: setApiKey.value,
-    removeKey: setRemoveKey.checked,
-  });
-  if (!result.ok) {
-    const errors = result.errors || {};
-    setMessage.textContent = Object.values(errors)
-      .filter((msg) => typeof msg === "string" && msg.length > 0)
-      .join("\n");
-    setMessage.className = "set-message error";
-    const first = errors.providerId
-      ? setPreset
-      : errors.baseUrl
-        ? setBaseUrl
-        : errors.model
-          ? setModel
-          : errors.apiKey
-            ? setApiKey
-            : null;
-    first?.focus();
-    return;
-  }
-  // Never leave a typed key in the DOM after it has been persisted.
-  setApiKey.value = "";
-  setRemoveKey.checked = false;
-  settingsSnapshot = result.summary;
-  syncPresetUi({ fillFields: false });
-  updateKeyState();
-  setMessage.textContent =
-    "Settings saved. Reload the panel to apply them — your active conversation is kept.";
-  setMessage.className = "set-message ok";
-  setReload.hidden = false;
-});
-
-setCancel.addEventListener("click", closeSettings);
-setReload.addEventListener("click", () => window.location.reload());
-
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !settingsView.hidden) {
-    closeSettings();
-  }
 });
 
 // --- turn status -------------------------------------------------------
@@ -637,7 +576,9 @@ function renderConversation(conv) {
   log.scrollTop = log.scrollHeight;
 }
 
-// --- conversation switcher (D-025) --------------------------------------
+// --- conversation list (D-025) ------------------------------------------
+// The agent tab's sidebar: every conversation, newest first, with a busy
+// dot and a delete. Clicking opens it in the main panel.
 function relTime(at) {
   const s = Math.max(0, Math.round((Date.now() - at) / 1000));
   if (s < 60) return "now";
@@ -648,34 +589,34 @@ function relTime(at) {
 
 function renderConversations() {
   if (!broker) return;
-  convPanel.innerHTML = "";
+  convList.innerHTML = "";
   const metas = broker.conversations();
   if (!metas.length) {
     const empty = document.createElement("div");
-    empty.className = "conv-empty";
+    empty.className = "item-empty";
     empty.textContent = "no conversations yet";
-    convPanel.appendChild(empty);
+    convList.appendChild(empty);
     return;
   }
   for (const meta of metas) {
     const item = document.createElement("div");
-    item.className = "conv-item" + (broker.active && broker.active.id === meta.id ? " active" : "");
+    item.className = "item" + (broker.active && broker.active.id === meta.id ? " active" : "");
     item.title = meta.hostUrl ? `started from ${meta.hostUrl}` : "standalone";
 
     const dot = document.createElement("span");
-    dot.className = "conv-dot" + (meta.busy ? " busy" : "");
+    dot.className = "item-dot" + (meta.busy ? " busy" : "");
     dot.title = meta.busy ? "running" : "idle";
 
     const title = document.createElement("span");
-    title.className = "conv-title";
+    title.className = "item-title";
     title.textContent = meta.title;
 
     const time = document.createElement("span");
-    time.className = "conv-time";
+    time.className = "item-time";
     time.textContent = relTime(meta.updatedAt);
 
     const del = document.createElement("button");
-    del.className = "conv-del";
+    del.className = "item-del";
     del.textContent = "×";
     del.title = "delete conversation";
     del.addEventListener("click", async (e) => {
@@ -693,7 +634,6 @@ function renderConversations() {
     item.append(dot, title, time, del);
     item.addEventListener("click", async () => {
       if (broker.running) return; // assertIdle would throw; just ignore
-      convPanel.hidden = true;
       try {
         const conv = await broker.openConversation(meta.id);
         renderConversation(conv);
@@ -703,22 +643,12 @@ function renderConversations() {
         add("event", "open failed: " + err);
       }
     });
-    convPanel.appendChild(item);
+    convList.appendChild(item);
   }
 }
 
-document.getElementById("convs").addEventListener("click", () => {
-  convPanel.hidden = !convPanel.hidden;
-  if (!convPanel.hidden) renderConversations();
-});
-document.addEventListener("click", (e) => {
-  if (!convPanel.hidden && !convPanel.contains(e.target) && e.target.id !== "convs") {
-    convPanel.hidden = true;
-  }
-});
 document.getElementById("newconv").addEventListener("click", () => {
   if (!broker || broker.running) return;
-  convPanel.hidden = true;
   broker.createConversation({});
   renderConversation(broker.active);
   renderConversations();
@@ -873,14 +803,351 @@ function onEvent(json) {
   }
 }
 
-// Store changes (locks, appends, other tabs) refresh the switcher + busy.
+// Store changes (locks, appends, other tabs) refresh the list + busy.
 window.addEventListener("agent-web:store", () => {
-  if (!convPanel.hidden) renderConversations();
+  renderConversations();
   refreshBusy();
 });
 
+// --- shell tab: console views over one shared shell (D-027, D-037) -------
+// Linux-style: one shell system for humans and agents — one brush session,
+// one VFS — and many independent consoles. A "session" here is a console
+// VIEW: its own scrollback and input history. The shell state (cwd, files)
+// is shared with the agent, so what one side writes the other sees. The
+// session list persists (`agent-web:shell-sessions`); transcripts are
+// session-only, like the old terminal pane — the files themselves do
+// survive (the VFS persists), the shell's in-memory state does not.
+const SHELL_KEY = "agent-web:shell-sessions";
+const sessList = document.getElementById("sesslist");
+const shellViews = document.getElementById("shellviews");
+const shellEmpty = document.getElementById("shell-empty");
+const shellInput = document.getElementById("shellinput");
+const shellViewEls = new Map(); // session id -> console element
+const shellHist = new Map();    // session id -> { history: [], idx }
+let shellSessions = [];
+let shellActive = null;
+
+function loadShellSessions() {
+  let sessions = null;
+  let active = null;
+  try {
+    const doc = JSON.parse(localStorage.getItem(SHELL_KEY));
+    if (doc && Array.isArray(doc.sessions)) {
+      sessions = doc.sessions.filter(
+        (s) => s && typeof s.id === "string" && typeof s.name === "string");
+      active = typeof doc.active === "string" ? doc.active : null;
+    }
+  } catch { /* corrupt blob: fall back to a fresh console */ }
+  if (!sessions) {
+    sessions = [{ id: newId(), name: "console 1" }];
+    active = sessions[0].id;
+  }
+  if (!sessions.some((s) => s.id === active)) active = sessions[0]?.id ?? null;
+  return { sessions, active };
+}
+
+function saveShellSessions() {
+  try {
+    localStorage.setItem(SHELL_KEY, JSON.stringify({ sessions: shellSessions, active: shellActive }));
+  } catch { /* storage full/blocked: consoles stay session-only */ }
+}
+
+function ensureShellView(id) {
+  let el = shellViewEls.get(id);
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "shellview";
+    const hint = document.createElement("div");
+    hint.className = "term-hint";
+    hint.textContent = "the agent's shell — same world the agent sees. Try: ls · pwd · write notes.txt hello · cat notes.txt";
+    el.appendChild(hint);
+    shellViews.appendChild(el);
+    shellViewEls.set(id, el);
+  }
+  return el;
+}
+
+/// Append to one console's scrollback — targeted by id, so output lands in
+/// the console that asked for it even if the user switched meanwhile.
+function appendShell(id, text, cls) {
+  const el = shellViewEls.get(id);
+  if (!el) return; // console was closed while the command ran
+  el.querySelector(".term-hint")?.remove();
+  const div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.textContent = text;
+  el.appendChild(div);
+  if (id === shellActive) shellViews.scrollTop = shellViews.scrollHeight;
+}
+
+function renderSessions() {
+  sessList.innerHTML = "";
+  if (!shellSessions.length) {
+    const empty = document.createElement("div");
+    empty.className = "item-empty";
+    empty.textContent = "no consoles";
+    sessList.appendChild(empty);
+  }
+  for (const s of shellSessions) {
+    const item = document.createElement("div");
+    item.className = "item" + (s.id === shellActive ? " active" : "");
+    const title = document.createElement("span");
+    title.className = "item-title";
+    title.textContent = s.name;
+    const del = document.createElement("button");
+    del.className = "item-del";
+    del.textContent = "×";
+    del.title = "close console (the shell and its files stay)";
+    del.addEventListener("click", (e) => { e.stopPropagation(); closeSession(s.id); });
+    item.append(title, del);
+    item.addEventListener("click", () => activateSession(s.id));
+    sessList.appendChild(item);
+  }
+  shellEmpty.hidden = !!shellActive;
+  shellInput.disabled = !shellActive;
+}
+
+function activateSession(id) {
+  if (!shellSessions.some((s) => s.id === id)) return;
+  shellActive = id;
+  ensureShellView(id);
+  for (const [sid, view] of shellViewEls) view.hidden = sid !== id;
+  shellViews.scrollTop = shellViews.scrollHeight;
+  renderSessions();
+  saveShellSessions();
+  if (!document.getElementById("page-shell").hidden) shellInput.focus();
+}
+
+function addSession() {
+  const taken = new Set(shellSessions.map((s) => s.name));
+  let n = shellSessions.length + 1;
+  while (taken.has(`console ${n}`)) n++;
+  const s = { id: newId(), name: `console ${n}` };
+  shellSessions.push(s);
+  activateSession(s.id);
+}
+
+function closeSession(id) {
+  const s = shellSessions.find((x) => x.id === id);
+  if (!s) return;
+  if (!confirm(`Close “${s.name}”? Only this console's scrollback goes away — the shell and its files stay.`)) return;
+  shellSessions = shellSessions.filter((x) => x.id !== id);
+  shellHist.delete(id);
+  shellViewEls.get(id)?.remove();
+  shellViewEls.delete(id);
+  if (shellActive === id) shellActive = shellSessions[0]?.id ?? null;
+  if (shellActive) activateSession(shellActive);
+  else { renderSessions(); saveShellSessions(); }
+}
+
+document.getElementById("newsession").addEventListener("click", addSession);
+
+document.getElementById("shellform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const command = shellInput.value.trim();
+  if (!command || !broker || !shellActive) return;
+  const viewId = shellActive;
+  shellInput.value = "";
+  const hist = shellHist.get(viewId) ?? { history: [], idx: 0 };
+  hist.history.push(command);
+  hist.idx = hist.history.length;
+  shellHist.set(viewId, hist);
+  appendShell(viewId, "$ " + command, "term-cmd");
+  try {
+    const out = await broker.shell(command);
+    if (out) appendShell(viewId, out, out.includes("[exit") ? "term-err" : null);
+  } catch (err) {
+    appendShell(viewId, "error: " + (err && err.message ? err.message : err), "term-err");
+  }
+});
+
+// Per-console input history: up/down walks it like a real shell.
+shellInput.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  const hist = shellHist.get(shellActive);
+  if (!hist || !hist.history.length) return;
+  e.preventDefault();
+  if (e.key === "ArrowUp" && hist.idx > 0) hist.idx--;
+  else if (e.key === "ArrowDown" && hist.idx < hist.history.length) hist.idx++;
+  shellInput.value = hist.history[hist.idx] ?? "";
+});
+
+function initShell() {
+  const loaded = loadShellSessions();
+  shellSessions = loaded.sessions;
+  shellActive = loaded.active;
+  if (shellActive) activateSession(shellActive);
+  else renderSessions();
+}
+
+// --- settings tab (D-031 Settings-lite, D-037 layout) --------------------
+// Provider form + about panel. Settings are read from and written to
+// iframe-origin localStorage; a saved key is never rendered back into the
+// form. The form applies on the next panel start or reload.
+const settingsForm = document.getElementById("settingsform");
+const aboutPanel = document.getElementById("aboutpanel");
+const setPreset = document.getElementById("set-preset");
+const setPresetNote = document.getElementById("set-preset-note");
+const setBaseUrl = document.getElementById("set-baseurl");
+const setModel = document.getElementById("set-model");
+const setApiKey = document.getElementById("set-apikey");
+const setKeyState = document.getElementById("set-keystate");
+const setRemoveKeyRow = document.getElementById("set-removekey-row");
+const setRemoveKey = document.getElementById("set-removekey");
+const setMessage = document.getElementById("set-message");
+const setReload = document.getElementById("set-reload");
+let settingsSnapshot = null;
+
+for (const preset of PRESETS) {
+  const opt = document.createElement("option");
+  opt.value = preset.id;
+  opt.textContent = preset.label;
+  setPreset.appendChild(opt);
+}
+
+// Category sidebar: provider (the form) + about. Stubs are fine — the
+// category list is the extension point for future settings groups.
+const catButtons = [...document.querySelectorAll(".cat-item")];
+function selectCat(name) {
+  for (const btn of catButtons) {
+    if (btn.dataset.cat === name) btn.setAttribute("aria-current", "true");
+    else btn.removeAttribute("aria-current");
+  }
+  settingsForm.hidden = name !== "provider";
+  aboutPanel.hidden = name !== "about";
+}
+for (const btn of catButtons) {
+  btn.addEventListener("click", () => selectCat(btn.dataset.cat));
+}
+
+function syncPresetUi({ fillFields }) {
+  const preset = getPreset(setPreset.value) || getPreset("fake");
+  if (fillFields) {
+    setBaseUrl.value = preset.baseUrl;
+    setModel.value = preset.model;
+  }
+  setPresetNote.textContent = preset.note;
+  setBaseUrl.placeholder = preset.baseUrl || "http(s)://host:port/v1";
+  setModel.placeholder = preset.model || "model name";
+}
+
+function canonicalEndpoint(value) {
+  const normalized = normalizeBaseUrl(value);
+  if (!normalized) return null;
+  try {
+    return new URL(normalized).href.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+function updateKeyState() {
+  const hasKey = !!(settingsSnapshot && settingsSnapshot.hasSavedKey);
+  setRemoveKeyRow.hidden = !hasKey;
+  if (!hasKey) {
+    setRemoveKey.checked = false;
+    setApiKey.disabled = false;
+    setApiKey.placeholder = "optional API key";
+    setKeyState.textContent = "No saved key for this panel origin.";
+    return;
+  }
+  if (setRemoveKey.checked) {
+    setApiKey.value = "";
+    setApiKey.disabled = true;
+    setApiKey.placeholder = "saved key will be removed";
+    setKeyState.textContent = "Saved key will be removed when you save.";
+    return;
+  }
+  setApiKey.disabled = false;
+  const savedEndpoint = canonicalEndpoint(settingsSnapshot.baseUrl);
+  const currentEndpoint = canonicalEndpoint(setBaseUrl.value);
+  const same = savedEndpoint !== null && savedEndpoint === currentEndpoint;
+  setApiKey.placeholder = same ? "saved key — leave blank to keep" : "enter a key for this endpoint";
+  setKeyState.textContent = same
+    ? "Saved key present for this base URL. Leave blank to keep it, or check Remove saved key to delete it."
+    : "Saved key belongs to a different base URL. Saving now will remove it — restore the old base URL to keep it, or enter a new key.";
+}
+
+/// Refresh the form from storage — called every time the settings tab is
+/// entered, so it always shows what is actually saved.
+function refreshSettingsForm() {
+  settingsSnapshot = settings.summary();
+  setPreset.value = settingsSnapshot.providerId;
+  syncPresetUi({ fillFields: false });
+  setBaseUrl.value = settingsSnapshot.baseUrl;
+  setModel.value = settingsSnapshot.model;
+  // Never render the stored key back; blank input keeps it on save.
+  setApiKey.value = "";
+  setApiKey.disabled = false;
+  setRemoveKey.checked = false;
+  setMessage.textContent = "";
+  setMessage.className = "set-message";
+  setReload.hidden = true;
+  updateKeyState();
+}
+
+setPreset.addEventListener("change", () => {
+  syncPresetUi({ fillFields: true });
+  setRemoveKey.checked = false;
+  setApiKey.value = "";
+  setApiKey.disabled = false;
+  setMessage.textContent = "";
+  setMessage.className = "set-message";
+  updateKeyState();
+});
+
+setBaseUrl.addEventListener("input", updateKeyState);
+
+setRemoveKey.addEventListener("change", () => {
+  updateKeyState();
+  setMessage.textContent = "";
+  setMessage.className = "set-message";
+});
+
+settingsForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const result = settings.save({
+    providerId: setPreset.value,
+    baseUrl: setBaseUrl.value,
+    model: setModel.value,
+    apiKey: setApiKey.value,
+    removeKey: setRemoveKey.checked,
+  });
+  if (!result.ok) {
+    const errors = result.errors || {};
+    setMessage.textContent = Object.values(errors)
+      .filter((msg) => typeof msg === "string" && msg.length > 0)
+      .join("\n");
+    setMessage.className = "set-message error";
+    const first = errors.providerId
+      ? setPreset
+      : errors.baseUrl
+        ? setBaseUrl
+        : errors.model
+          ? setModel
+          : errors.apiKey
+            ? setApiKey
+            : null;
+    first?.focus();
+    return;
+  }
+  // Never leave a typed key in the DOM after it has been persisted.
+  setApiKey.value = "";
+  setRemoveKey.checked = false;
+  settingsSnapshot = result.summary;
+  syncPresetUi({ fillFields: false });
+  updateKeyState();
+  setMessage.textContent =
+    "Settings saved. Reload the panel to apply them — your active conversation is kept.";
+  setMessage.className = "set-message ok";
+  setReload.hidden = false;
+});
+
+setReload.addEventListener("click", () => window.location.reload());
+
 // --- boot ----------------------------------------------------------------
 async function boot() {
+  initShell();
   const wasmConfig = buildWasmConfig(settings.get());
   broker = await start(wasmConfig ? { onEvent, config: wasmConfig } : { onEvent });
   // Reopen the most recent conversation so history is there immediately;
@@ -928,53 +1195,6 @@ document.getElementById("stop").addEventListener("click", () => {
   broker?.active?.stop();
   clearPendingConfirms({ replyDeny: true });
   refreshBusy(); // turn_done may also arrive from the cancel; idempotent
-});
-
-// --- terminal pane (D-027) ------------------------------------------------
-// The shell the agent uses, exposed to the human: same brush engine, same
-// VFS. Output is session-only; the VFS persists in localStorage.
-const term = document.getElementById("term");
-const termOut = document.getElementById("termout");
-const termInput = document.getElementById("terminput");
-const termHistory = [];
-let termHistIdx = 0;
-
-function termAppend(text, cls) {
-  termOut.querySelector(".term-hint")?.remove();
-  const div = document.createElement("div");
-  if (cls) div.className = cls;
-  div.textContent = text;
-  termOut.appendChild(div);
-  termOut.scrollTop = termOut.scrollHeight;
-}
-
-document.getElementById("term-toggle").addEventListener("click", () => {
-  term.hidden = !term.hidden;
-  if (!term.hidden) termInput.focus();
-});
-
-document.getElementById("termform").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const command = termInput.value.trim();
-  if (!command || !broker) return;
-  termInput.value = "";
-  termHistory.push(command);
-  termHistIdx = termHistory.length;
-  termAppend("$ " + command, "term-cmd");
-  try {
-    const out = await broker.shell(command);
-    if (out) termAppend(out, out.includes("[exit") ? "term-err" : null);
-  } catch (err) {
-    termAppend("error: " + (err && err.message ? err.message : err), "term-err");
-  }
-});
-
-termInput.addEventListener("keydown", (e) => {
-  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-  e.preventDefault();
-  if (e.key === "ArrowUp" && termHistIdx > 0) termHistIdx--;
-  else if (e.key === "ArrowDown" && termHistIdx < termHistory.length) termHistIdx++;
-  termInput.value = termHistory[termHistIdx] ?? "";
 });
 </script>
 </body>

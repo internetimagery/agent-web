@@ -21,6 +21,9 @@
 //     no index, no seed; asserted on the recorded provider request);
 //   - shell VFS: /tmp is writable scratch that never reaches the
 //     persistence blob, `ls /` shows it, and grep searches both trees;
+//   - shell tab (D-037): console sessions are independent views —
+//     separate scrollback, one shared shell + VFS the agent also sees;
+//   - settings tab (D-037): category sidebar switches provider/about;
 //   - approvals: per-call allow/deny (D-034) — deny runs nothing, allow
 //     runs end-to-end; nothing is ever persisted;
 //   - storage isolation: host page storage stays empty, iframe storage
@@ -160,10 +163,36 @@ async function runShell(client, command) {
     { timeout: 30000, msg: `shell turn for: ${command}` });
 }
 
+/// Run one shell command in the shell tab's active console and wait for
+/// the marker in that console's scrollback. Markers must not appear in
+/// the command text itself (the echoed `$ ...` line would match early) —
+/// the scenarios use arithmetic the shell computes, not literal strings.
+async function sendShell(client, text) {
+  await client.exec(`
+    const i = document.getElementById("shellinput");
+    i.value = ${JSON.stringify(text)};
+    document.getElementById("shellform").requestSubmit();
+    return true;
+  `);
+}
+
+const shellText = (client) =>
+  client.exec(
+    "const v = document.querySelector('.shellview:not([hidden])'); return v ? v.textContent : '';");
+
+async function waitShell(client, substr, timeout = 20000) {
+  await waitFor(async () => (await shellText(client)).includes(substr),
+    { timeout, msg: `console contains "${substr}"` });
+}
+
+const sessionNames = (client) =>
+  client.exec(
+    "return Array.from(document.querySelectorAll('#sesslist .item-title')).map((x) => x.textContent);");
+
 async function openSettings(client) {
   await client.exec(`
-    document.getElementById("settings-toggle").click();
-    return document.getElementById("settingsview").hidden === false;
+    document.getElementById("tab-settings").click();
+    return !document.getElementById("page-settings").hidden;
   `);
 }
 
@@ -307,7 +336,37 @@ scenario("settings: all 5 presets carry verified defaults", async (ctx) => {
     assert((await readField(client, "set-model")) === model,
       `preset ${id}: wrong model`);
   }
-  await client.exec(`document.getElementById("settings-toggle").click(); return true;`);
+  await client.exec(`document.getElementById("tab-agent").click(); return true;`);
+});
+
+scenario("settings: categories switch between provider form and about", async (ctx) => {
+  const { client } = ctx;
+  await openSettings(client);
+  const aboutHidden = await client.exec("return document.getElementById('aboutpanel').hidden;");
+  assert(aboutHidden === true, "about panel starts hidden");
+  await client.exec(`
+    document.querySelector('.cat-item[data-cat="about"]').click();
+    return true;
+  `);
+  const onAbout = await client.exec(`
+    return {
+      about: !document.getElementById("aboutpanel").hidden,
+      form: document.getElementById("settingsform").hidden,
+    };
+  `);
+  assert(onAbout.about && onAbout.form, "about category shows the panel and hides the form");
+  await client.exec(`
+    document.querySelector('.cat-item[data-cat="provider"]').click();
+    return true;
+  `);
+  const onProvider = await client.exec(`
+    return {
+      about: document.getElementById("aboutpanel").hidden,
+      form: !document.getElementById("settingsform").hidden,
+    };
+  `);
+  assert(onProvider.about && onProvider.form, "provider category restores the form");
+  await client.exec(`document.getElementById("tab-agent").click(); return true;`);
 });
 
 scenario("settings: save custom provider + key; key stays out of the DOM", async (ctx) => {
@@ -442,6 +501,37 @@ scenario("shell: /tmp is ephemeral scratch; grep searches the VFS", async (ctx) 
   const blobText = JSON.stringify(blob);
   assert(!blobText.includes("scratch"), "tmp content must never be persisted");
   assert(blobText.includes("mine.md"), "persistent files are still in the blob");
+});
+
+scenario("shell tab: independent consoles over one shared shell + VFS", async (ctx) => {
+  const { client } = ctx;
+  await client.exec(`document.getElementById("tab-shell").click(); return true;`);
+  // A default console exists on a fresh profile.
+  let names = await sessionNames(client);
+  assert(names.length === 1, `expected one default console, got ${JSON.stringify(names)}`);
+  // Run a command in it. The marker is computed by the shell ($((1+1))),
+  // so it cannot match the echoed command line.
+  await sendShell(client, "echo one-$((1+1))");
+  await waitShell(client, "one-2");
+  // Second console: created empty, independent scrollback.
+  await client.exec(`document.getElementById("newsession").click(); return true;`);
+  names = await sessionNames(client);
+  assert(names.length === 2, `expected two consoles, got ${JSON.stringify(names)}`);
+  assert(!(await shellText(client)).includes("one-2"), "a new console starts empty");
+  await sendShell(client, "echo two-$((2+2)) > /tmp/two.txt; cat /tmp/two.txt");
+  await waitShell(client, "two-4");
+  // Switch back: console one kept its scrollback; consoles never share it.
+  await client.exec(`
+    document.querySelectorAll("#sesslist .item")[0].click();
+    return true;
+  `);
+  const back = await shellText(client);
+  assert(back.includes("one-2"), "console one kept its scrollback");
+  assert(!back.includes("two-4"), "consoles do not share scrollback");
+  // The shared part: the agent's shell sees what the console wrote (D-037).
+  await client.exec(`document.getElementById("tab-agent").click(); return true;`);
+  await runShell(client, "cat /tmp/two.txt");
+  await waitLog(client, "Got the tool result: two-4");
 });
 
 scenario("settings: changing the base URL drops the saved key", async (ctx) => {
