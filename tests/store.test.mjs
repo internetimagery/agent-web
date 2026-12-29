@@ -232,3 +232,87 @@ test("dangling index ids are cleaned up", () => {
   store.storage.setItem(KEYS.index, JSON.stringify(["ghost", conv.id]));
   assert.deepEqual(store.list().map((m) => m.id), [conv.id]);
 });
+
+// --- storage resilience (pass-3 review: M1/M2/M3) --------------------------
+
+test("write failures are recorded, never thrown (M1)", () => {
+  const backing = mapStorage();
+  let full = false;
+  const storage = {
+    getItem: (k) => backing.get(k),
+    setItem: (k, v) => {
+      if (full) throw new Error("QuotaExceededError");
+      backing.set(k, String(v));
+    },
+    removeItem: (k) => {
+      if (full) throw new Error("QuotaExceededError");
+      backing.delete(k);
+    },
+  };
+  const store = new Store({ storage });
+  const conv = store.create({ title: "t" });
+  assert.equal(store.lastWriteError, null, "healthy storage records nothing");
+  full = true; // quota goes away mid-session
+  // None of these may throw; failures land in lastWriteError instead.
+  store.append(conv.id, { role: "user", text: "hi" });
+  assert.match(store.lastWriteError, /QuotaExceeded/);
+  store.setHistory(conv.id, '[{"role":"user"}]');
+  assert.match(store.lastWriteError, /QuotaExceeded/);
+  const got = store.acquireLock(conv.id);
+  assert.equal(got.ok, true, "lock acquisition does not throw on write failure");
+  store.releaseLock(conv.id);
+  store.remove(conv.id); // #delete also fails now
+  assert.match(store.lastWriteError, /QuotaExceeded/);
+  // Reads keep working off whatever did persist.
+  assert.doesNotThrow(() => store.list());
+});
+
+test("no usable localStorage: ephemeral in-memory fallback (M2)", () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() {
+      throw new Error("storage blocked");
+    },
+  });
+  try {
+    const store = new Store(); // must not throw
+    assert.equal(store.ephemeral, true);
+    const conv = store.create({ title: "x" });
+    store.append(conv.id, { role: "user", text: "hi" });
+    assert.equal(store.list().length, 1);
+    assert.equal(store.get(conv.id).messages.length, 1);
+    assert.equal(store.lastWriteError, null, "in-memory writes never fail");
+  } finally {
+    if (had) Object.defineProperty(globalThis, "localStorage", had);
+    else delete globalThis.localStorage;
+  }
+});
+
+test("reindex reads each conversation blob at most once per list() (M3)", () => {
+  let t = 1_000;
+  const backing = mapStorage();
+  let convReads = 0;
+  const storage = {
+    getItem: (k) => {
+      if (k.startsWith("agent-web:conv:")) convReads++;
+      return backing.get(k);
+    },
+    setItem: (k, v) => backing.set(k, String(v)),
+    removeItem: (k) => backing.delete(k),
+  };
+  const store = new Store({ storage, now: () => t });
+  const n = 8;
+  for (let i = 0; i < n; i++) {
+    const conv = store.create({ title: `c${i}` });
+    store.setHistory(conv.id, JSON.stringify([{ role: "user", content: "x".repeat(200) }]));
+    t += 1; // distinct updatedAt ordering
+  }
+  convReads = 0; // count only the list() call itself
+  const metas = store.list();
+  assert.equal(metas.length, n);
+  // One read per blob inside #reindex (memoized comparator + eviction
+  // pass) plus one in list()'s meta loop = 2n. Before memoization the
+  // sort comparator alone re-parsed ~2·n·log n blobs.
+  assert.ok(convReads <= 2 * n, `expected <= ${2 * n} conv reads, got ${convReads}`);
+});

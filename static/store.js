@@ -121,10 +121,28 @@ export function storageAdapter(storage) {
   return null;
 }
 
+/// localStorage when usable, else null. Reading `globalThis.localStorage`
+/// throws in browsers with cookies blocked and in sandboxed iframes
+/// without allow-same-origin, so guard it (same pattern as settings.js).
+function defaultStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export class Store {
   constructor({ storage, now = () => Date.now(), tabId = newId() } = {}) {
-    this.storage = storageAdapter(storage) ?? globalThis.localStorage;
-    if (!this.storage) throw new Error("store.js: no storage backend");
+    this.storage = storageAdapter(storage) ?? defaultStorage();
+    // No usable localStorage: fall back to an in-memory shim so the app
+    // still runs, session-only (persistence is lost on reload). The UI
+    // checks `ephemeral` to announce it rather than dying silently (M2).
+    this.ephemeral = !this.storage;
+    if (!this.storage) this.storage = storageAdapter(new Map());
+    // Set when a write/delete fails (quota, blocked storage); the UI
+    // surfaces it once and clears it (M1).
+    this.lastWriteError = null;
     this.now = now;
     this.tabId = tabId;
   }
@@ -140,12 +158,27 @@ export class Store {
     }
   }
 
+  /// Write, degrading gracefully: storage can throw (quota exceeded,
+  /// blocked storage). Catch and record instead of letting the exception
+  /// break control flow — a leaked lock or a skipped `finally` is worse
+  /// than a lost write (M1). Returns false on failure; the message lands
+  /// in `lastWriteError` for the UI to surface.
   #write(key, value) {
-    this.storage.setItem(key, JSON.stringify(value));
+    try {
+      this.storage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (err) {
+      this.lastWriteError = err && err.message ? err.message : String(err);
+      return false;
+    }
   }
 
   #delete(key) {
-    this.storage.removeItem(key);
+    try {
+      this.storage.removeItem(key);
+    } catch (err) {
+      this.lastWriteError = err && err.message ? err.message : String(err);
+    }
   }
 
   #index() {
@@ -166,8 +199,17 @@ export class Store {
 
   /// Re-sort the index and enforce the cap (evicting oldest idle).
   #reindex() {
-    const ids = this.#index().filter((id) => this.#conv(id) != null);
-    const { ids: ordered, evicted } = evictIndex(ids, (id) => this.#conv(id), (id) => this.lockInfo(id) != null);
+    // Read each conversation blob once per call. The sort comparator and
+    // the eviction pass both need the meta, and re-reading inside the
+    // comparator re-parses the lossless `history` ~2·n·log n times (M3).
+    // The cache is per-call, so it can never go stale across tabs.
+    const cache = new Map();
+    const metaOf = (id) => {
+      if (!cache.has(id)) cache.set(id, this.#conv(id));
+      return cache.get(id);
+    };
+    const ids = this.#index().filter((id) => metaOf(id) != null);
+    const { ids: ordered, evicted } = evictIndex(ids, metaOf, (id) => this.lockInfo(id) != null);
     this.#saveIndex(ordered);
     for (const id of evicted) this.#delete(KEYS.conv(id));
     return ordered;

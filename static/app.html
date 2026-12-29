@@ -77,6 +77,9 @@
   }
   .item:hover { background: rgba(128,128,128,.15); }
   .item.active { background: rgba(37,99,235,.15); }
+  /* Keyboard focus ring for the sidebar items (M4): they are role=button
+     + tabindex=0, so show a visible ring when focused via keyboard. */
+  .item:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
   .item-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item-dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(128,128,128,.4); flex: 0 0 7px; }
   .item-dot.busy { background: #f59e0b; }
@@ -213,7 +216,7 @@
   <span>agent-web</span>
   <button id="ctx" type="button" aria-haspopup="dialog" aria-controls="permpanel" aria-expanded="false"></button>
   <span class="spacer"></span>
-  <span id="status" title="idle"></span>
+  <span id="status" role="status" aria-live="polite" title="idle" aria-label="idle"></span>
   <button id="stop" class="secondary" title="cancel the running turn">stop</button>
 </header>
 <nav id="tabs" role="tablist" aria-label="Sections">
@@ -235,7 +238,7 @@
     <div class="page-main">
       <div id="log"><div class="empty" id="empty">Ask something about this page —<br>e.g. “summarise what is on this page”.</div></div>
       <form id="chat">
-        <input id="input" type="text" placeholder="say something…" autocomplete="off">
+        <input id="input" type="text" placeholder="say something…" aria-label="Message the agent" autocomplete="off">
         <button type="submit">send</button>
       </form>
     </div>
@@ -253,7 +256,7 @@
       <div id="shellviews"><div id="shell-empty" class="shell-empty" hidden>no console open — press + to open one.</div></div>
       <form id="shellform">
         <span class="term-prompt">$</span>
-        <input id="shellinput" type="text" placeholder="command…" autocomplete="off" spellcheck="false">
+        <input id="shellinput" type="text" placeholder="command…" aria-label="Shell command" autocomplete="off" spellcheck="false">
       </form>
     </div>
   </section>
@@ -456,6 +459,7 @@ document.getElementById("tabs").addEventListener("keydown", (e) => {
 function setBusy(busy) {
   status.classList.toggle("busy", busy);
   status.title = busy ? "thinking…" : "idle";
+  status.setAttribute("aria-label", busy ? "thinking" : "idle");
 }
 function refreshBusy() {
   const activeBusy = broker?.active ? broker.store.lockInfo(broker.active.id) != null : false;
@@ -482,6 +486,16 @@ function addOrigin(label) {
   el.className = "origin";
   el.textContent = label;
   log.appendChild(el);
+}
+
+/// Surface a storage write failure once (M1): quota exceeded, blocked
+/// storage. The store records it in `lastWriteError`; we clear it after
+/// showing so each failure is announced exactly once.
+function surfaceWriteError() {
+  const err = broker?.store?.lastWriteError;
+  if (!err) return;
+  broker.store.lastWriteError = null;
+  add("event", "storage write failed: " + err);
 }
 
 function hostLabel(origin) {
@@ -560,6 +574,10 @@ function renderConversations() {
     const item = document.createElement("div");
     item.className = "item" + (broker.active && broker.active.id === meta.id ? " active" : "");
     item.title = meta.hostUrl ? `started from ${meta.hostUrl}` : "standalone";
+    // Keyboard-operable (M4): focusable button role, opened with Enter/Space.
+    item.setAttribute("role", "button");
+    item.tabIndex = 0;
+    item.setAttribute("aria-label", `open conversation: ${meta.title}`);
 
     const dot = document.createElement("span");
     dot.className = "item-dot" + (meta.busy ? " busy" : "");
@@ -577,6 +595,7 @@ function renderConversations() {
     del.className = "item-del";
     del.textContent = "×";
     del.title = "delete conversation";
+    del.setAttribute("aria-label", `delete conversation: ${meta.title}`);
     del.addEventListener("click", async (e) => {
       e.stopPropagation();
       if (!confirm(`Delete “${meta.title}”?`)) return;
@@ -585,13 +604,17 @@ function renderConversations() {
         broker.active = null;
         renderConversation(null);
       }
+      surfaceWriteError();
       renderConversations();
       refreshBusy();
     });
 
-    item.append(dot, title, time, del);
-    item.addEventListener("click", async () => {
-      if (broker.running) return; // assertIdle would throw; just ignore
+    const openConv = async () => {
+      if (broker.running) {
+        // m8: not a silent no-op — say why the click did nothing.
+        add("event", "busy — wait for the current turn to finish");
+        return;
+      }
       try {
         const conv = await broker.openConversation(meta.id);
         renderConversation(conv);
@@ -600,6 +623,14 @@ function renderConversations() {
       } catch (err) {
         add("event", "open failed: " + err);
       }
+    };
+    item.append(dot, title, time, del);
+    item.addEventListener("click", openConv);
+    item.addEventListener("keydown", (e) => {
+      // Only when the item itself is focused — the nested delete button
+      // handles its own Enter/Space (otherwise opening would double-fire).
+      if (e.target !== item) return;
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openConv(); }
     });
     convList.appendChild(item);
   }
@@ -849,6 +880,10 @@ function renderSessions() {
   for (const s of shellSessions) {
     const item = document.createElement("div");
     item.className = "item" + (s.id === shellActive ? " active" : "");
+    // Keyboard-operable (M4): focusable button role, opened with Enter/Space.
+    item.setAttribute("role", "button");
+    item.tabIndex = 0;
+    item.setAttribute("aria-label", `open console: ${s.name}`);
     const title = document.createElement("span");
     title.className = "item-title";
     title.textContent = s.name;
@@ -856,9 +891,16 @@ function renderSessions() {
     del.className = "item-del";
     del.textContent = "×";
     del.title = "close console (the shell and its files stay)";
+    del.setAttribute("aria-label", `close console: ${s.name}`);
     del.addEventListener("click", (e) => { e.stopPropagation(); closeSession(s.id); });
     item.append(title, del);
     item.addEventListener("click", () => activateSession(s.id));
+    item.addEventListener("keydown", (e) => {
+      // Only when the item itself is focused — the nested close button
+      // handles its own Enter/Space (otherwise closing would double-fire).
+      if (e.target !== item) return;
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activateSession(s.id); }
+    });
     sessList.appendChild(item);
   }
   shellEmpty.hidden = !!shellActive;
@@ -1107,7 +1149,18 @@ setReload.addEventListener("click", () => window.location.reload());
 async function boot() {
   initShell();
   const wasmConfig = buildWasmConfig(settings.get());
-  broker = await start(wasmConfig ? { onEvent, config: wasmConfig } : { onEvent });
+  try {
+    broker = await start(wasmConfig ? { onEvent, config: wasmConfig } : { onEvent });
+  } catch (err) {
+    // M2: never die silently — wasm load or store init failed.
+    add("event", "startup failed: " + (err && err.message ? err.message : err));
+    return;
+  }
+  // M2: storage blocked (cookies off, sandboxed iframe)? Announce that
+  // we're running session-only instead of pretending to persist.
+  if (broker.store.ephemeral) {
+    add("event", "storage unavailable — running session-only; history won't survive a reload");
+  }
   // Reopen the most recent conversation so history is there immediately;
   // otherwise the first send auto-creates one.
   const metas = broker.conversations();
@@ -1145,12 +1198,15 @@ document.getElementById("chat").addEventListener("submit", async (e) => {
       add("event", "send failed: " + msg);
     }
   }
+  surfaceWriteError();
   refreshBusy();
   renderConversations();
 });
 
 document.getElementById("stop").addEventListener("click", () => {
-  broker?.active?.stop();
+  // m2: broker.stop() goes through the wasm runtime, not `active`, so Stop
+  // still works when the active conversation was deleted mid-turn.
+  broker?.stop();
   clearPendingConfirms({ replyDeny: true });
   refreshBusy(); // turn_done may also arrive from the cancel; idempotent
 });

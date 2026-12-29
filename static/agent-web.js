@@ -150,23 +150,33 @@ export class Conversation {
     if (!lock.ok) {
       throw new Error(`locked:${lock.lock.tab}`); // running in another tab
     }
-    // Auto-title from the first user message (D-025), unless one was given.
-    if (!owner.store.get(this.id)?.title) {
-      owner.store.rename(this.id, autoTitle(text));
-    }
-    owner.store.append(this.id, { role: "user", text, origin: owner.origin, kind: "message" });
+    // Everything after acquiring the lock lives in the try: whatever
+    // throws (storage is now guarded, but be paranoid), the finally
+    // releases the lock and persists what we have (M1).
     owner.running = true;
     owner.notify();
     this.heartbeat = setInterval(() => owner.store.heartbeat(this.id), LIMITS.heartbeatMs);
     try {
+      // Auto-title from the first user message (D-025), unless one was given.
+      if (!owner.store.get(this.id)?.title) {
+        owner.store.rename(this.id, autoTitle(text));
+      }
+      owner.store.append(this.id, { role: "user", text, origin: owner.origin, kind: "message" });
       await owner.wasm.send(text);
     } finally {
       clearInterval(this.heartbeat);
       owner.running = false;
       // Persist the lossless wasm blob + release, even on turn_error or
       // stop: a partial turn stays resumable (fix_conversation repairs it
-      // on the next open).
-      owner.store.setHistory(this.id, owner.wasm.history());
+      // on the next open). Storage can fail (quota) and wasm.history()
+      // can throw — neither may skip the lock release, and a completed
+      // turn must not be misreported as failed (M1). The store records
+      // write failures in `lastWriteError` for the UI to surface.
+      try {
+        owner.store.setHistory(this.id, owner.wasm.history());
+      } catch {
+        /* history not persisted this turn; surfaced via lastWriteError */
+      }
       owner.store.releaseLock(this.id);
       owner.notify();
     }
@@ -266,6 +276,13 @@ class Broker {
     if (this.running) throw new Error("a turn is already running in this tab");
   }
 
+  /// Cancel the running turn at the runtime level. Goes through the wasm
+  /// runtime, not `active`, so Stop still works when the active
+  /// conversation was deleted mid-turn (m2).
+  stop() {
+    this.wasm?.stop();
+  }
+
   /// Lazy wasm init: nothing is fetched until the first conversation use.
   async ensureWasm() {
     if (this.wasm) return;
@@ -322,9 +339,14 @@ class Broker {
         case "message":
           this.store.append(id, { role: ev.role, text: ev.text, origin, kind: "message" });
           break;
-        case "tool_call":
-          this.store.append(id, { role: "tool", text: `${ev.name}(${JSON.stringify(ev.args ?? {})})`, origin, kind: "tool_call" });
+        case "tool_call": {
+          // Truncate like tool_result: a run_js call with a large script
+          // would otherwise consume message slots and press on the quota
+          // (m7). The confirm dialog shows the full args where it matters.
+          const call = `${ev.name}(${JSON.stringify(ev.args ?? {})})`;
+          this.store.append(id, { role: "tool", text: call.slice(0, 2000), origin, kind: "tool_call" });
           break;
+        }
         case "tool_result":
           this.store.append(id, { role: "tool", text: String(ev.result ?? "").slice(0, 2000), origin, kind: "tool_result" });
           break;
