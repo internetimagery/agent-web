@@ -1277,3 +1277,60 @@ fenced-code placeholder.
 **Verification**: 58/58 node tests, 15/15 browser scenarios — including
 two new ones: settings category switching, and independent consoles over
 one shared shell + VFS.
+
+## D-038 — Pass-3 fixes: storage degrades gracefully, sidebar is keyboard-operable (accepted — landed 2026-12-29, c22654d)
+
+The pass-3 blind review (focused on the D-037 GUI) found 0 critical,
+4 major. All four live in two clusters — storage error handling and
+sidebar accessibility — and all four are fixed here. The review
+otherwise confirmed the renderer XSS-safe, key handling careful,
+settings.js exemplary, and the Rust glue clean, so the fixes stay
+surgical and do not touch verified-good code.
+
+### Storage never breaks control flow (M1/M2)
+
+- `Store` is now always constructible: `globalThis.localStorage` is
+  guarded (reading it throws when cookies are blocked or in sandboxed
+  iframes without allow-same-origin), and when it is unavailable the
+  store falls back to an in-memory shim with `ephemeral: true`. The UI
+  announces session-only mode at boot instead of dying silently.
+- `#write`/`#delete` catch failures (quota exceeded, blocked storage)
+  and record them in `lastWriteError` — a leaked lock or a skipped
+  `finally` is worse than a lost write. `send()` moves every
+  post-lock operation inside the try and guards `setHistory` in the
+  finally: the lock is always released, and a completed turn is never
+  misreported as failed. The UI surfaces each write failure exactly
+  once (`surfaceWriteError` after send/delete).
+
+### #reindex reads each blob once (M3)
+
+The sort comparator and the eviction pass each re-read every
+conversation blob through the full-blob reader — ~2·n·log n parses of
+the lossless `history` per reindex. A per-call memo makes it n reads
+(plus n in `list()`'s meta loop): O(n), and the cache cannot go stale
+across tabs because it lives and dies within one call.
+
+### Sidebar is keyboard-operable (M4)
+
+Conversation and console items become `role=button` + `tabindex=0`,
+open on Enter/Space (the keydown is guarded to the item itself, so the
+nested delete button's own Enter/Space doesn't double-fire), get a
+`:focus-visible` ring, and carry aria-labels. Chat and shell inputs
+get aria-labels; `#status` becomes a polite live region.
+
+### Minor items taken along
+
+- `Broker.stop()` cancels through the wasm runtime, not `active` —
+  Stop still works when the active conversation was deleted mid-turn
+  (m2).
+- `tool_call` args truncate at 2000 chars like `tool_result` (m7).
+- Clicking a conversation while busy explains itself instead of being
+  a silent no-op (m8).
+
+Deferred as invasive or intentional: the exit heuristic, tool-call
+timeout/cancel, `tool:result` origin check, settings dirty-state,
+custom confirm dialogs, and the double-start guard.
+
+**Verification**: 3 new store tests pin the write-failure contract, the
+ephemeral fallback, and the reindex read count (≤2n conv reads per
+`list()`). 61/61 node tests, 15/15 browser scenarios.
