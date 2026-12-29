@@ -1221,3 +1221,59 @@ discoverable.
 **Verification**: 57/57 `cargo test` (Docker), including the approval
 flow (allow / deny / usage-errors), file/stdin code gathering, help
 output, and cancellation cleanup.
+
+## D-037 — GUI rebuild: three tabs, console sessions over one shared shell (accepted — landed 2026-12-29, 5d77bbb + 7cf1e6e)
+
+The single-column layout (header buttons + `#convpanel` dropdown +
+`#settingsview` overlay + `#term` pane) had outgrown itself: three
+distinct workspaces (chat, shell, settings) competing for one narrow
+column. The rebuild restructures `static/app.html` around a tab bar —
+`[agent] [shell] [settings]` — where every tab is a sidebar plus a main
+panel. No Rust changes: the agent tab reuses the conversation APIs, the
+settings tab reuses the D-031 settings model, and the shell tab reuses
+the existing `Broker.shell()` path.
+
+### Layout
+
+- Tab bar across the top (`#tabs`, ARIA tablist with roving focus);
+  each tab is a `role=tabpanel` page with a 220px sidebar and a main
+  panel. Pages are only hidden on switch — no state is lost.
+- Agent tab: conversation list sidebar (new/delete, busy dot, relative
+  time) + chat main panel. The `#convs` dropdown is gone.
+- Settings tab: category sidebar (`provider` + `about` stub — the list
+  is the extension point for future groups) + the provider form.
+  Settings are a tab now, not a `#settings-toggle` overlay.
+- The header keeps only the site badge, status dot, and stop button.
+
+### Shell tab: independent consoles, one shared system
+
+A "session" in the sidebar is a console **view**, not an isolated shell:
+its own scrollback and input history, over the one brush session and the
+one VFS the agent also uses — Linux-style, one shell system for humans
+and agents, like separate terminal windows on one machine. Consequences:
+
+- What a console writes, the agent's shell sees (and vice versa) — the
+  smoke suite pins this both ways.
+- The session list persists (`agent-web:shell-sessions`, namespaced per
+  the isolation contract); transcripts stay session-only, like the old
+  `#term` pane. The files survive (VFS persistence); the shell's
+  in-memory state (cwd, env) does not.
+- Closing a console removes only its scrollback — the shell and its
+  files stay.
+- Independent per-session sandboxes were considered and deferred: they
+  would need a Rust-side change (per-session ShellSession), and the
+  shared model is what the current single-session invariant (D-027/D-035)
+  supports. Revisit only if a real use case appears.
+
+### Markdown extraction
+
+`renderMarkdown`/`esc` move from the inline script into
+`static/markdown.js` with 15 node tests pinning the escape-first
+guarantee (only the renderer's own tags can appear) and each markup
+pass. Hardening found while extracting: NUL bytes are stripped from
+input, so a literal `\u0000B<n>\u0000` cannot impersonate a
+fenced-code placeholder.
+
+**Verification**: 58/58 node tests, 15/15 browser scenarios — including
+two new ones: settings category switching, and independent consoles over
+one shared shell + VFS.
